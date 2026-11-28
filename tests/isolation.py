@@ -21,6 +21,10 @@ What it does, once per process tree:
   the XDG base directories and ``ZDOTDIR``;
 - verifies that every home-derived path in ``agent_comms`` now resolves
   outside the real ``~/.agent-comms``, ``~/.codex`` and ``~/.claude``;
+- replaces a terminal on stdin with the null device, so that code which
+  prompts when stdin is a terminal takes its non-interactive path and a test
+  can never wait on a keyboard (a stdin that is not a terminal is left as
+  given);
 - removes the scratch directories at exit.
 
 Switches (environment variables):
@@ -43,6 +47,9 @@ Switches (environment variables):
 ``AGENT_COMMS_TEST_KEEP_SCRATCH=1``
     Keep the scratch directories and print their paths to stderr, so a run
     can be audited for what it would have written under a real home.
+``AGENT_COMMS_TEST_KEEP_STDIN=1``
+    Leave a terminal on stdin, for a debugger. Tests of non-interactive
+    paths may then prompt and wait.
 ``AGENT_COMMS_TEST_SCRATCH_HOME``
     Set by the guard, never by hand. A child process that inherits it is
     inside an isolated parent and keeps the environment the test built for
@@ -63,6 +70,7 @@ from pathlib import Path
 LIVE_HOME_ENV = "AGENT_COMMS_TEST_LIVE_HOME"
 CERT_ENV = "AGENT_COMMS_TEST_CERT"
 KEEP_SCRATCH_ENV = "AGENT_COMMS_TEST_KEEP_SCRATCH"
+KEEP_STDIN_ENV = "AGENT_COMMS_TEST_KEEP_STDIN"
 SCRATCH_HOME_ENV = "AGENT_COMMS_TEST_SCRATCH_HOME"
 SUPERVISOR_ROOT_ENV = "AGENT_COMMS_SUPERVISOR_ROOT"
 
@@ -276,6 +284,25 @@ def _verify(home: Path, supervisor_root: Path) -> None:
         )
 
 
+def _detach_terminal_stdin() -> None:
+    """Point descriptor 0 at the null device when it is a terminal.
+
+    The descriptor is replaced, not ``sys.stdin``, so child processes that
+    inherit it are covered too."""
+    if os.environ.get(KEEP_STDIN_ENV) == "1":
+        return
+    try:
+        if not os.isatty(0):
+            return
+        null = os.open(os.devnull, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.dup2(null, 0)
+    finally:
+        os.close(null)
+
+
 def activate() -> None:
     """Isolate this process from the real home. Idempotent per process tree."""
     global _real_homes, _scratch
@@ -300,6 +327,7 @@ def activate() -> None:
         return
     if _scratch is not None:
         return
+    _detach_terminal_stdin()
 
     loaded = _loaded_agent_comms_modules()
     if loaded:

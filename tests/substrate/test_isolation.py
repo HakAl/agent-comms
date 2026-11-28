@@ -161,6 +161,53 @@ class IsolationTests(unittest.TestCase):
         self.assertFalse(Path(report["home"]).exists())
         self.assertFalse(Path(env[isolation.SUPERVISOR_ROOT_ENV]).exists())
 
+    def run_probe_on_a_terminal(self, **extra_env: str) -> dict:
+        """The probe's report with a pseudo-terminal that never sends input
+        as its stdin, as a suite started from a terminal session has it."""
+        import pty
+
+        code = (
+            "import json, os, sys\nimport tests\n"
+            "terminal = os.isatty(0)\n"
+            "print(json.dumps([terminal, None if terminal else sys.stdin.read(1)]))\n"
+        )
+        controller, terminal = pty.openpty()
+        self.addCleanup(os.close, controller)
+        self.addCleanup(os.close, terminal)
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.fake_home), "PYTHONDONTWRITEBYTECODE": "1"}
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        env.update(extra_env)
+        process = subprocess.Popen(
+            [sys.executable, "-c", code], cwd=REPO_ROOT, env=env, stdin=terminal,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            out, err = process.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            self.fail("the isolated process waited on the terminal for input")
+        self.assertEqual(process.returncode, 0, err)
+        return json.loads(out)
+
+    def test_a_terminal_on_stdin_is_replaced_so_no_test_can_wait_on_it(self) -> None:
+        # agent-comms setup prompts when stdin is a terminal; under a runner
+        # started from one, a test of its non-interactive path waited forever.
+        self.assertEqual(self.run_probe_on_a_terminal(), [False, ""])
+
+    def test_keep_stdin_flag_leaves_the_terminal_for_a_debugger(self) -> None:
+        self.assertEqual(self.run_probe_on_a_terminal(**{isolation.KEEP_STDIN_ENV: "1"}), [True, None])
+
+    def test_a_stdin_that_is_not_a_terminal_is_left_as_given(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-c", "import sys\nimport tests\nprint(sys.stdin.read())"],
+            cwd=REPO_ROOT, env={"PATH": os.environ.get("PATH", ""), "HOME": str(self.fake_home)},
+            input="given\n", capture_output=True, text=True, check=False, timeout=120,
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, "given\n\n"), result.stderr)
+
     def test_keep_scratch_flag_preserves_scratch_dirs(self) -> None:
         result = self.run_probe(**{isolation.KEEP_SCRATCH_ENV: "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
