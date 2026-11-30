@@ -46,9 +46,15 @@ not load that package itself; a test that enforces this line is in
 `tests/substrate/test_isolation.py`, next to the guard's other tests. Running a test file directly as a script fails loudly instead
 of running unisolated. The guard is `tests/isolation.py`.
 
-Three switches exist. `AGENT_COMMS_TEST_KEEP_SCRATCH=1` keeps the scratch
+The guard also replaces a terminal on stdin with the null device, so a
+command that prompts when stdin is a terminal takes its non-interactive path
+under test and no test waits on a keyboard. A stdin that is not a terminal is
+left as given.
+
+Four switches exist. `AGENT_COMMS_TEST_KEEP_SCRATCH=1` keeps the scratch
 directories and prints their paths, which shows what a run would have written
-under a real home. `AGENT_COMMS_TEST_CERT=1` is certification mode, set by
+under a real home. `AGENT_COMMS_TEST_KEEP_STDIN=1` leaves a terminal on stdin,
+for a debugger. `AGENT_COMMS_TEST_CERT=1` is certification mode, set by
 `make certify` (see "Runtime pins"): isolation stays on, the scratch home
 sits under a directory short enough for a control socket, and the cert login
 and cert custody copy reach the cells as `AGENT_COMMS_TEST_<RUNTIME>_CERT_HOME`
