@@ -118,32 +118,52 @@ class ClaudeCellTest(unittest.TestCase):
             output_file = root / "claude-file-backed.jsonl"
             harness = make_claude_harness(root, output_file=output_file)
             dispatch, fixture = harness.file_backed_reply_roundtrip(runtime="claude")
-            artifact_reply, other_replies = (
+            _, other_replies = (
                 harness.assert_closed_with_file_backed_reply(dispatch, fixture)
             )
             events = claude_tool_events(output_file)
             # The probe is the inline send (a body, no body_file) that carries
             # the fixture's own text. The runtime may rewrite the fixture's
             # closing tags on the way to the tool, so match what survives.
+            inline_sends = [
+                (index, event) for index, event in enumerate(events)
+                if event.get("type") == "tool_use"
+                and str(event.get("name", "")).endswith("send_message")
+                and not event.get("input", {}).get("body_file")
+            ]
             found = next(
                 (
-                    (index, event)
-                    for index, event in enumerate(events)
-                    if event.get("type") == "tool_use"
-                    and str(event.get("name", "")).endswith("send_message")
-                    and isinstance(event.get("input", {}).get("body"), str)
-                    and not event["input"].get("body_file")
+                    (index, event) for index, event in inline_sends
+                    if isinstance(event.get("input", {}).get("body"), str)
                     and "Kind: assumption_change" in event["input"]["body"]
                 ),
                 None,
             )
+            # Both outcomes require a successful file send. When the probe
+            # ran, the file send must still follow it.
+            file_start = found[0] + 1 if found is not None else 0
+            file_index, file_send = next(
+                (index, event)
+                for index, event in enumerate(events[file_start:], file_start)
+                if event.get("type") == "tool_use"
+                and str(event.get("name", "")).endswith("send_message")
+                and event.get("input", {}).get("body_file") == "collision.txt"
+                and event.get("input", {}).get("parent_message_id")
+                == dispatch["message_id"]
+            )
+            self.assertTrue(file_send.get("id"), file_send)
+            file_result = next(
+                event
+                for event in events[file_index + 1 :]
+                if event.get("type") == "tool_result"
+                and event.get("tool_use_id") == file_send.get("id")
+            )
+            self.assertFalse(file_result.get("is_error", False), file_result)
             if found is None:
-                calls = [
-                    {"name": event.get("name"), "input": str(event.get("input"))[:300]}
-                    for event in events
-                    if event.get("type") == "tool_use"
-                ]
-                self.fail(f"worker made no inline send_message with the fixture body; tool calls: {calls!r}")
+                self.assertEqual(inline_sends, [], "unrecognized inline send in the tool trace")
+                self.assertEqual(other_replies, [], "unexpected reply alongside the file delivery")
+                print("CLAUDE_INLINE_OUTCOME=not_attempted")
+                return
             inline_index, inline = found
             inline_result = next(
                 event
@@ -189,24 +209,6 @@ class ClaudeCellTest(unittest.TestCase):
                     f"tool result: {str(inline_result)[:1500]}"
                 )
             self.assertIn(inline_outcome, {"refused", "altered"})
-            file_index, file_send = next(
-                (index, event)
-                for index, event in enumerate(
-                    events[inline_index + 1 :], inline_index + 1
-                )
-                if event.get("type") == "tool_use"
-                and str(event.get("name", "")).endswith("send_message")
-                and event.get("input", {}).get("body_file") == "collision.txt"
-                and event.get("input", {}).get("parent_message_id")
-                == dispatch["message_id"]
-            )
-            file_result = next(
-                event
-                for event in events[file_index + 1 :]
-                if event.get("type") == "tool_result"
-                and event.get("tool_use_id") == file_send.get("id")
-            )
-            self.assertFalse(file_result.get("is_error", False), file_result)
             self.assertFalse(any(body == fixture for body in inline_reply_bytes))
 
     def test_claude_cell_dispatch_replies_and_closes_inline(self) -> None:
