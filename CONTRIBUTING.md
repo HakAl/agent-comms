@@ -217,12 +217,13 @@ runtime root is `AGENT_COMMS_HOME` or else `~/.agent-comms`
 `~/.claude` or the rest of the runtime root). If you also run another
 agent-comms install from `~/.agent-comms`, set `AGENT_COMMS_HOME` for this
 checkout to a home of its own; certify then refuses any cert home under
-`~/.agent-comms`. The login file may be a link you make to an existing
-login; Codex writes refreshed tokens through such a link.
+`~/.agent-comms`.
 
-- Codex: a login made with
-  `CODEX_HOME=<runtime root>/codex-cert-home codex login`, or a link
-  `<runtime root>/codex-cert-home/auth.json` to an existing one.
+- For Codex, start with an empty cert home and run
+  `CODEX_HOME=<runtime root>/codex-cert-home codex login` to create its own
+  login. Certification writes refreshed tokens back to that login. If your
+  cert home already links to your live login, choose a fresh directory, run
+  the login command with that directory, and pass it to `--cert-home`.
 - Claude: a token file. Run `claude setup-token`, then save the token it
   prints with
   `mkdir -p <runtime root>/claude-cert-home && (umask 077; pbpaste > <runtime root>/claude-cert-home/oauth-token)`.
