@@ -308,7 +308,10 @@ class SpecTest(_Scratch):
         self.assertIn("AGENT_COMMS_CLAUDE_VERSIONS_DIR", service.CLEARED_ENV)
 
     def test_the_unit_carries_no_credential_variable(self) -> None:
-        with mock.patch.dict(os.environ, {"AGENT_COMMS_ADMIN_TOKEN": "x", "AGENT_COMMS_HOME": str(self.root / "runtime")}):
+        # PATH and LANG are pinned: the spec validates both, and the host's
+        # values are not this test's subject.
+        environ = {"AGENT_COMMS_ADMIN_TOKEN": "x", "AGENT_COMMS_HOME": str(self.root / "runtime"), "PATH": "/usr/bin:/bin", "LANG": ""}
+        with mock.patch.dict(os.environ, environ):
             spec = service.spec_from_environment(
                 human_actor_id=HUMAN, db_path=self.root / "runtime" / "agent-comms.sqlite", db_explicit=False, program=self.program
             )
@@ -1290,7 +1293,8 @@ class OperationsTest(_Scratch):
 class CliTest(_Scratch):
     def run_cli(self, *argv, backend, environ=None) -> tuple[int, dict]:
         out = io.StringIO()
-        base = {"AGENT_COMMS_HOME": str(self.root / "runtime"), "PATH": "/usr/bin:/bin"}
+        # An empty LANG is an unset one to the spec; the host's is not read.
+        base = {"AGENT_COMMS_HOME": str(self.root / "runtime"), "PATH": "/usr/bin:/bin", "LANG": ""}
         base.update(environ or {})
         with (
             mock.patch.dict(os.environ, base),
