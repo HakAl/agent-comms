@@ -917,6 +917,24 @@ class SecondInstallCertHomeTest(unittest.TestCase):
         with self.assertRaisesRegex(certify.Refused, "live Codex login"):
             self.check(self.root / "codex-cert-home")
 
+    def test_a_hard_link_to_the_live_login_is_refused(self) -> None:
+        cert = self.root / "codex-cert-home"
+        login = cert / "auth.json"
+        login.unlink()
+        login.hardlink_to(self.home / ".codex" / "auth.json")
+        with self.assertRaisesRegex(certify.Refused, "live Codex login"):
+            self.check(cert)
+
+    def test_a_case_alias_for_the_live_login_is_refused(self) -> None:
+        alias = self.home / ".codex" / "AUTH.JSON"
+        if not alias.exists():
+            self.skipTest("requires a case-insensitive filesystem")
+        cert = self.root / "codex-cert-home"
+        (cert / "auth.json").unlink()
+        (cert / "auth.json").symlink_to(alias)
+        with self.assertRaisesRegex(certify.Refused, "live Codex login"):
+            self.check(cert)
+
     def test_a_link_to_a_separate_cert_login_is_accepted(self) -> None:
         cert = self.root / "codex-cert-home"
         separate = self.home / "cert-only.json"

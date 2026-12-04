@@ -284,17 +284,24 @@ def check_cert_home(cert_home: Path, home: Path, runtime: str = "codex", runtime
     if runtime == "claude":
         read_claude_token(resolved)
     else:
+        if not login.is_file():
+            raise Refused(f"cert home {resolved} has no auth.json; log in with: CODEX_HOME={resolved} codex login")
         live_homes = {home / ".codex"}
         if configured := os.environ.get("CODEX_HOME"):
             live_homes.add(Path(configured).expanduser())
         for live_home in live_homes:
-            if landed == Path(os.path.realpath(live_home / "auth.json")):
+            live_login = live_home / "auth.json"
+            try:
+                shared = login.samefile(live_login)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as exc:
+                raise Refused(f"cannot compare {login} with the live Codex login at {live_login}: {exc}") from exc
+            if shared:
                 raise Refused(
-                    f"{login} shares the live Codex login at {live_home / 'auth.json'}; "
+                    f"{login} shares the live Codex login at {live_login}; "
                     "create a fresh cert home and log in with CODEX_HOME set to that directory"
                 )
-        if not login.is_file():
-            raise Refused(f"cert home {resolved} has no auth.json; log in with: CODEX_HOME={resolved} codex login")
     return resolved
 
 
