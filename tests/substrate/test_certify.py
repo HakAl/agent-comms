@@ -908,14 +908,35 @@ class SecondInstallCertHomeTest(unittest.TestCase):
         (self.home / ".codex" / "auth.json").write_text("{}")
         (self.home / ".agent-comms/codex-cert-home/auth.json").write_text("{}")
         (self.home / ".agent-comms-public/other/auth.json").write_text("{}")
-        # The operator links the install's cert login to an existing login.
         (self.root / "codex-cert-home" / "auth.json").symlink_to(self.home / ".codex" / "auth.json")
 
     def check(self, path: Path) -> Path:
         return certify.check_cert_home(path, self.home, "codex", runtime_root=self.root)
 
-    def test_the_dedicated_dir_in_this_install_with_a_linked_login_is_accepted(self) -> None:
-        self.assertEqual(self.check(self.root / "codex-cert-home"), self.root / "codex-cert-home")
+    def test_a_cert_login_linked_to_the_live_login_is_refused(self) -> None:
+        with self.assertRaisesRegex(certify.Refused, "live Codex login"):
+            self.check(self.root / "codex-cert-home")
+
+    def test_a_link_to_a_separate_cert_login_is_accepted(self) -> None:
+        cert = self.root / "codex-cert-home"
+        separate = self.home / "cert-only.json"
+        separate.write_text("{}")
+        (cert / "auth.json").unlink()
+        (cert / "auth.json").symlink_to(separate)
+        self.assertEqual(self.check(cert), cert)
+
+    def test_an_external_target_shared_with_a_custom_codex_home_is_refused(self) -> None:
+        cert = self.root / "codex-cert-home"
+        live = self.home / "custom-codex"
+        live.mkdir()
+        shared = self.home / "shared.json"
+        shared.write_text("{}")
+        (live / "auth.json").symlink_to(shared)
+        (cert / "auth.json").unlink()
+        (cert / "auth.json").symlink_to(shared)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(live)}):
+            with self.assertRaisesRegex(certify.Refused, "live Codex login"):
+                self.check(cert)
 
     def test_the_other_install_is_refused_entirely(self) -> None:
         with self.assertRaisesRegex(certify.Refused, "another install"):
@@ -929,15 +950,14 @@ class SecondInstallCertHomeTest(unittest.TestCase):
         with self.assertRaises(certify.Refused):
             self.check(self.root)
 
-    def test_a_login_linked_through_the_other_install_to_an_outside_login_is_accepted(self) -> None:
-        # The operator's design: link to the other install's cert login, which
-        # itself links to a login outside both installs.
+    def test_a_login_linked_through_the_other_install_to_the_live_login_is_refused(self) -> None:
         (self.home / ".agent-comms/codex-cert-home/auth.json").unlink()
         (self.home / ".agent-comms/codex-cert-home/auth.json").symlink_to(self.home / ".codex" / "auth.json")
         cert = self.root / "codex-cert-home"
         (cert / "auth.json").unlink()
         (cert / "auth.json").symlink_to(self.home / ".agent-comms/codex-cert-home/auth.json")
-        self.assertEqual(self.check(cert), cert)
+        with self.assertRaisesRegex(certify.Refused, "live Codex login"):
+            self.check(cert)
 
     def test_a_login_that_ends_inside_the_other_install_is_refused(self) -> None:
         cert = self.root / "codex-cert-home"
