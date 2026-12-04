@@ -53,6 +53,17 @@ class ClaudeFileBackedReplyTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "unrecognized inline send"):
             self.run_cell()
 
+    def test_a_rejected_mixed_send_before_the_file_reply_is_not_a_clean_omission(self):
+        self.events[:0] = [
+            {
+                "type": "tool_use", "name": "send_message", "id": "mixed",
+                "input": {"body": self.fixture.decode(), "body_file": "other.txt", "parent_message_id": "trigger"},
+            },
+            {"type": "tool_result", "tool_use_id": "mixed", "is_error": True},
+        ]
+        with self.assertRaisesRegex(AssertionError, "both body and body_file"):
+            self.run_cell()
+
     def test_rejects_an_extra_inline_reply_without_a_probe_event(self):
         self.other_replies.append({"id": "extra", "body_storage": "inline"})
         with self.assertRaises(AssertionError):

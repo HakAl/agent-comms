@@ -125,12 +125,15 @@ class ClaudeCellTest(unittest.TestCase):
             # The probe is the inline send (a body, no body_file) that carries
             # the fixture's own text. The runtime may rewrite the fixture's
             # closing tags on the way to the tool, so match what survives.
-            inline_sends = [
-                (index, event) for index, event in enumerate(events)
-                if event.get("type") == "tool_use"
-                and str(event.get("name", "")).endswith("send_message")
-                and not event.get("input", {}).get("body_file")
-            ]
+            inline_sends = []
+            for index, event in enumerate(events):
+                if event.get("type") != "tool_use" or not str(event.get("name", "")).endswith("send_message"):
+                    continue
+                args = event.get("input", {})
+                if args.get("body_file") is not None and args.get("body") is not None:
+                    self.fail("send_message supplied both body and body_file")
+                if not args.get("body_file"):
+                    inline_sends.append((index, event))
             found = next(
                 (
                     (index, event) for index, event in inline_sends
