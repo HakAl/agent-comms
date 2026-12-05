@@ -136,6 +136,7 @@ class RenderSpawnTest(unittest.TestCase):
             bootstrap_store(store, ROOT / "tests" / "fixtures" / "roster.json")
             self.store = store
             self.actors = {actor["id"]: actor for actor in store.list_actors()}
+            Path(self.actors["alpha-claude-worker"]["project_root"]).mkdir(exist_ok=True)
 
     def tearDown(self) -> None:
         self._tmpdir.cleanup()
@@ -486,17 +487,19 @@ class RenderSpawnTest(unittest.TestCase):
                             ).dispatch(_context(recipient, self.tmp / "agent-comms.sqlite"))
                 self.assertNotIn("child_command", captured)
 
-    def _claude_dispatch(self, spawn: dict, captured: dict) -> None:
+    def _claude_dispatch(self, spawn: dict, captured: dict, *, version: str = "v1") -> None:
         versions_dir = Path(tempfile.mkdtemp(dir=self.tmp)) / "claude-versions"
         pinned_binary = _write_claude_pin_stub(versions_dir)
         recipient = dict(self.actors["alpha-claude-worker"])
         recipient["spawn"] = spawn
+        context = _context(recipient, self.tmp / "agent-comms.sqlite")
+        context.dispatch["policy_version"] = version
         with mock.patch.dict(os.environ, {"AGENT_COMMS_CLAUDE_VERSIONS_DIR": str(versions_dir)}):
             with mock.patch.object(paths, "REPO_ROOT", self.tmp), _supervised_capture(captured):
                 ClaudeAdapter(
                     version_runner=lambda _binary: _version_result(runtime_pins.claude_pin().version),
                     expected_sha256=_sha256(pinned_binary),
-                ).dispatch(_context(recipient, self.tmp / "agent-comms.sqlite"))
+                ).dispatch(context)
 
     @staticmethod
     def _settings_values(command: list[str]) -> list[dict]:
@@ -515,12 +518,86 @@ class RenderSpawnTest(unittest.TestCase):
         self.assertEqual(settings["env"], {**claude_startup.PINNED_ENV, "ZDOTDIR": env["ZDOTDIR"]})
         self.assertIn("hooks", settings)
 
+    def test_claude_dispatch_isolates_settings_and_selects_root_instructions(self) -> None:
+        root = Path(self.actors["alpha-claude-worker"]["project_root"])
+        current = render_spawn("claude", "alpha-claude-worker")
+        legacy = dict(current, args=[*current["args"][:-1], DEFAULT_WORKER_PROMPT])
+        for name, version, spawn in ((None, "v1", current), ("AGENTS.md", "v2", legacy), ("CLAUDE.md", "v1", current)):
+            with self.subTest(instructions=name):
+                if name:
+                    (root / name).write_text(name)
+                captured = {}
+                self._claude_dispatch(spawn, captured, version=version)
+                cmd = captured["child_command"]
+                env = captured["env"]
+                self.addCleanup(ClaudeAdapter._cleanup_zdotdir, Path(env["ZDOTDIR"]))
+                self.assertEqual(cmd.count("--setting-sources"), 1)
+                self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "")
+                self.assertEqual(env["HOME"], os.environ["HOME"])
+                self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
+                self.assertIn("--strict-mcp-config", cmd)
+                self.assertEqual(self._settings_values(cmd)[0]["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
+                bootstrap = next(arg for arg in cmd if arg.startswith("WakePolicy="))
+                self.assertIn("msg-test", bootstrap)
+                self.assertIn("close_dispatch" if version == "v2" else "close_message", bootstrap)
+                if name:
+                    self.assertEqual(cmd.count("--append-system-prompt-file"), 1)
+                    snapshot = Path(cmd[cmd.index("--append-system-prompt-file") + 1])
+                    self.assertEqual(snapshot.parent, Path(env["ZDOTDIR"]).parent)
+                    (root / name).write_text("edited after dispatch")
+                    self.assertEqual(snapshot.read_text(), name)
+                else:
+                    self.assertNotIn("--append-system-prompt-file", cmd)
+
+    def test_claude_refuses_unsafe_instruction_files_and_cleans_up(self) -> None:
+        root = Path(self.actors["alpha-claude-worker"]["project_root"])
+        outside = self.tmp / "personal.md"
+        outside.write_text("personal instructions")
+        instructions = root / "CLAUDE.md"
+        (root / "AGENTS.md").write_text("fallback")
+        for kind in ("symlink", "fifo", "hard link", "oversize", "renamed project"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    instructions.symlink_to(outside)
+                elif kind == "fifo":
+                    os.mkfifo(instructions)
+                elif kind == "hard link":
+                    instructions.hardlink_to(outside)
+                elif kind == "oversize":
+                    with instructions.open("wb") as stream:
+                        stream.truncate(claude_startup.MAX_INSTRUCTION_BYTES + 1)
+                else:
+                    moved = self.tmp / "moved-project"
+                    root.rename(moved)
+                    root.symlink_to(moved, target_is_directory=True)
+                captured = {}
+                run_parent = self.tmp / ("agent-comms-zdotdir-" + kind)
+                empty = run_parent / "empty-zdotdir"
+                empty.mkdir(parents=True)
+                with mock.patch.object(ClaudeAdapter, "_worker_zdotdir", return_value=empty):
+                    with self.assertRaises((OSError, ValueError)):
+                        self._claude_dispatch(render_spawn("claude", "alpha-claude-worker"), captured)
+                self.assertNotIn("child_command", captured)
+                self.assertFalse(run_parent.exists())
+                if kind != "renamed project":
+                    instructions.unlink()
+
+    def test_claude_refuses_stored_configuration_overrides(self) -> None:
+        spawn = render_spawn("claude", "alpha-claude-worker")
+        for option in ("--setting-sources=user", "--setting-sources", "--append-system-prompt-file",
+                       "--system-prompt-file=elsewhere", "--add-dir", "--bare", "--safe-mode", "--"):
+            with self.subTest(option=option):
+                captured = {}
+                with self.assertRaisesRegex(RuntimeError, "remove .* from the spawn block"):
+                    self._claude_dispatch(dict(spawn, args=[option, *spawn["args"]]), captured)
+                self.assertNotIn("child_command", captured)
+
     def test_claude_settings_template_carries_the_static_pins(self) -> None:
         settings = json.loads(
             claude_settings_for_policy(compile_policy(WORKER_DISPATCH_POLICY), "/hooks.py", "/python")
         )
         self.assertEqual(settings["env"], claude_startup.PINNED_ENV)
-        self.assertEqual(claude_startup.PINNED_ENV, {"BASH_ENV": "", "ENV": "", "SHLVL": "1"})
+        self.assertEqual(claude_startup.PINNED_ENV, {"BASH_ENV": "", "ENV": "", "SHLVL": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
 
     def test_claude_dispatch_adds_the_settings_a_stored_row_lacks(self) -> None:
         # A row without --settings would get the launch-environment pins only,
@@ -556,7 +633,7 @@ class RenderSpawnTest(unittest.TestCase):
 
     def test_claude_dispatch_refuses_spawn_env_that_names_a_startup_pin(self) -> None:
         current = render_spawn("claude", "alpha-claude-worker")
-        for name in ("BASH_ENV", "ENV", "SHLVL"):
+        for name in claude_startup.PINNED_ENV:
             with self.subTest(name=name):
                 captured: dict = {}
                 with self.assertRaisesRegex(ClaudeShellStartupUnpinned, f"spawn.env for alpha-claude-worker sets {name}"):
