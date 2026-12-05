@@ -24,12 +24,10 @@ make hooks
 the direct form is `uv run --frozen --extra test python -m unittest discover
 -s tests -t .`.
 
-The suite, the gates and the lockfile are run on CPython 3.11 and 3.14 (CI
-and `make preverify`). On a machine whose only interpreter is another
-version, name one of those: `uv sync --python 3.14 --extra test`, and uv
-downloads it. A Mac with only Python 3.15 needs this today, since the locked
-`rpds-py` has no wheel for it and its source build fails; the quickstart's
-wheel install resolves fresh and is not affected.
+CI and `make preverify` run the full suite on CPython 3.11 and 3.14. CI
+also checks the frozen checkout install on macOS with CPython 3.15. To run
+the suite with a CI-tested interpreter on a machine that lacks one, use
+`uv sync --python 3.14 --extra test`. uv downloads that interpreter.
 
 Importing the `tests` package moves the process into a scratch home before
 any `agent_comms` module loads. It points `HOME` and
