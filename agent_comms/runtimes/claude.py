@@ -6,15 +6,16 @@ import json
 import os
 import shutil
 import subprocess
+from functools import partial
 from collections.abc import Callable
 from pathlib import Path
 
-from ..checks import FAIL, OK, SKIP, Runner, check, run_quietly, sh, version_from, version_matches
+from ..checks import FAIL, OK, SKIP, WARN, Runner, check, run_quietly, sh, version_from, version_matches
 from ..policies import WORKER_DISPATCH_POLICY_VERSION
 from ..runtime_pins import CLAUDE_PINNED_SHA256_ENV, RuntimePin, claude_versions_dir, custody_binary_sha256
 from ..spawn import _escaped_json
 from ..store import WORKER_DISPATCH_POLICY
-from . import Rerender
+from . import LoginObservation, Rerender
 
 # Args the template gained after rows were stored, which rerender adds:
 # Claude 2.1.300 refuses -p with stream-json unless --verbose is set.
@@ -63,22 +64,8 @@ def _claude_mcp_config() -> str:
     )
 
 
-def check_claude(
-    pin: RuntimePin | None,
-    *,
-    run: Runner = subprocess.run,
-    binary: Path | None = None,
-    which: Callable[[str], str | None] = shutil.which,
-) -> dict:
-    """``runtime:claude``: the custody copy is present, certified and logged
-    in. Claude Code's login is per HOME, not per binary, so the custody copy
-    shares the operator's own Claude Code login and the fix is the ordinary
-    ``claude auth login`` (the custody copy's, only when no ``claude`` is on
-    PATH)."""
+def _custody_issue(pin: RuntimePin, binary: Path, run: Runner) -> dict | None:
     check_id = "runtime:claude"
-    if pin is None:
-        return check(check_id, SKIP, "platform is not certified for claude (see platform)")
-    binary = binary or claude_versions_dir() / pin.version
     recover = "or re-certify and bump the pin"
     install = f"install Claude Code {pin.version} at {binary}, {recover}"
     if not binary.is_file():
@@ -108,24 +95,53 @@ def check_claude(
         return check(check_id, FAIL, f"{binary} --version exited {result.returncode}: {output!r}", install)
     if not version_matches(installed, pin):
         return check(check_id, FAIL, f"pinned Claude version drifted: expected {pin.version}, got {installed}; path={binary}", install)
-    login = sh("claude", "auth", "login") if which("claude") else sh(binary, "auth", "login")
+    return None
+
+
+def _login_observation(pin, *, run, binary=None, which, config_dir: Path | None = None) -> LoginObservation:
+    check_id = "runtime:claude"
+    if pin is None:
+        return LoginObservation(check(check_id, SKIP, "platform is not certified for claude (see platform)"))
+    binary = binary or claude_versions_dir() / pin.version
+    from ..adapters._base import ALLOWED_BASE_ENV_NAMES
+
+    env = {key: os.environ[key] for key in ALLOWED_BASE_ENV_NAMES if key in os.environ}
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    run = partial(run, env=env, cwd=Path.home())
+    issue = _custody_issue(pin, binary, run)
+    if issue is not None:
+        return LoginObservation(issue)
     result = run_quietly(run, [str(binary), "auth", "status"])
-    if isinstance(result, Exception):
-        return check(check_id, FAIL, f"could not execute {binary} auth status: {result}", login)
-    logged_in = False
-    if result.returncode == 0:
+    logged_in = None
+    if not isinstance(result, Exception):
         try:
-            logged_in = bool(json.loads(result.stdout).get("loggedIn"))
+            logged_in = json.loads(result.stdout).get("loggedIn")
         except (ValueError, AttributeError):
-            logged_in = False
-    if not logged_in:
-        return check(
-            check_id,
-            FAIL,
-            f"claude {installed} at {binary} is not logged in (the custody copy shares your Claude Code login)",
-            login,
-        )
-    return check(check_id, OK, f"claude {installed} at {binary}, digest certified, logged in")
+            pass
+    scope = str((config_dir or Path.home() / ".claude").resolve())
+    if logged_in is True and result.returncode == 0:
+        return LoginObservation(check(check_id, OK, f"claude {pin.version} at {binary}, digest certified, logged in"), "healthy", scope)
+    if logged_in is False and result.returncode == 1:
+        login = sh("claude" if which("claude") else binary, "auth", "login")
+        inbox_remedy = "claude auth login" if login == "claude auth login" else "Run agent-comms doctor for the Claude login command."
+        if config_dir is not None or os.environ.get("CLAUDE_CONFIG_DIR"):
+            login = f"CLAUDE_CONFIG_DIR={sh(scope)} {login}"
+            inbox_remedy = "Run agent-comms doctor for this Claude profile's login command."
+        row = check(check_id, FAIL,
+                    f"claude {pin.version} at {binary} is not logged in (the custody copy shares your Claude Code login)", login)
+        return LoginObservation(row, "needs_sign_in", scope, inbox_remedy=inbox_remedy)
+    return LoginObservation(check(check_id, FAIL, "could not determine Claude login status", sh(binary, "auth", "status")))
+
+
+def check_claude(
+    pin: RuntimePin | None,
+    *,
+    run: Runner = subprocess.run,
+    binary: Path | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> dict:
+    return _login_observation(pin, run=run, binary=binary, which=which).row
 
 
 class ClaudeRuntime:
@@ -164,8 +180,37 @@ class ClaudeRuntime:
     def provision_absent(self) -> dict:
         return {"claude_custody": None}
 
+    def login_check(self, pin, workers, dead_credentials, *, run, which) -> list[LoginObservation]:
+        # Dispatch inherits HOME but not ambient provider keys or CLAUDE_CONFIG_DIR.
+        # Only inspect profiles belonging to this operator. A registered
+        # worker's arbitrary config may contain executable credential helpers.
+        profiles = set()
+        observations = []
+        operator_config = os.environ.get("CLAUDE_CONFIG_DIR")
+        for worker in workers:
+            try:
+                env = json.loads(worker.get("spawn_json") or "{}").get("env", {})
+                profile = env.get("CLAUDE_CONFIG_DIR")
+                if not (env.get("HOME", str(Path.home())) == str(Path.home())
+                        and profile in (None, operator_config)
+                        and not any(key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN"))
+                                    for key in env)):
+                    raise ValueError
+                profiles.add(profile)
+            except (AttributeError, ValueError, TypeError):
+                observations.append(LoginObservation(check(
+                    f"runtime:claude:login:{worker['id']}", WARN,
+                    "could not determine login for this worker's custom environment")))
+        if not workers:
+            profiles.add(None)
+        for profile in sorted(profiles, key=lambda value: value or ""):
+            directory = Path(profile).expanduser().resolve() if profile else None
+            observations.append(_login_observation(pin, run=run, which=which, config_dir=directory))
+        return observations
+
     def doctor_checks(self, pin, snapshot, *, run, now, ledger, which=shutil.which) -> list[dict]:  # type: ignore[no-untyped-def]
-        return [check_claude(pin, run=run, which=which)]
+        workers = snapshot.workers(self.name) if snapshot else []
+        return [item.row for item in self.login_check(pin, workers, [], run=run, which=which)]
 
     def doctor_skip(self) -> dict | None:
         return check("runtime:claude", SKIP, "no claude worker registered")

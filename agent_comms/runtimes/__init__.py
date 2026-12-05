@@ -15,7 +15,7 @@ import importlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from ..schema import ValidationError
 
@@ -31,6 +31,20 @@ class Rerender:
     args_introduced: tuple[str, ...] = ()
     args_retired: tuple[str, ...] = ()
     commands_introduced: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LoginObservation:
+    """A doctor row plus the evidence a monitor may act on.
+
+    Unknown observations leave the last confirmed incident alone.
+    The inbox remedy is safe to share even for a private worker home.
+    """
+
+    row: dict
+    state: Literal["unknown", "healthy", "needs_sign_in"] = "unknown"
+    scope: str = "default"
+    inbox_remedy: str = ""
 
 
 @runtime_checkable
@@ -78,6 +92,12 @@ class Runtime(Protocol):
         """Why setup must not register a worker of this runtime on this
         machine as it is configured, checked before anything is written; None
         when it may."""
+
+    def login_check(
+        self, pin: Any, workers: list[dict], dead_credentials: list[dict],
+        *, run: Callable[..., Any], which: Callable[[str], str | None],
+    ) -> list[LoginObservation]:
+        """Observe registered workers' logins without mutating them."""
 
     def doctor_checks(
         self,

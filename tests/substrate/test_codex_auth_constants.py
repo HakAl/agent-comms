@@ -4,6 +4,13 @@ import unittest
 
 
 class ConstantsTest(unittest.TestCase):
+    def test_codex_0_171_0_generic_terminal_instruction(self):
+        from agent_comms.codex_auth_refresh import classify_refresh_failure
+
+        terminal = "Your access token could not be refreshed. Please log out and sign in again."
+        self.assertEqual(classify_refresh_failure(terminal), "sign_in_required")
+        self.assertIsNone(classify_refresh_failure("Failed to refresh token: 503"))
+
     def test_classify_only_unambiguous_terminal_messages(self):
         from agent_comms.codex_auth_constants import (
             REFRESH_TOKEN_EXPIRED_MESSAGE as expired,

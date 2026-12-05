@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from agent_comms import param_leak
 
+from .runtimes import LoginObservation
 from . import payload
 from .actors import ActorRegistry, agent_project_roots
 from .clock import utc_now
@@ -165,6 +166,38 @@ class Mailbox:
 
         self._write_semaphores(message["recipient_roots"], to_agents, message["id"], message["created_at"])
         return {"id": message["id"], "from": from_agent, "to": to_agents, "created_at": message["created_at"]}
+
+    def observe_login(
+        self, runtime: str, observation: LoginObservation, observed_ns: int, human_actor_id: str | None = None,
+    ) -> bool:
+        """Publish one blocker per confirmed incident, even across monitor restarts."""
+        if observation.state == "unknown":
+            return False
+        self._db.init()
+        needs_login = observation.state == "needs_sign_in"
+        with self._db.connection() as conn:
+            conn.execute("begin immediate")
+            prior = conn.execute(
+                "select observed_ns, needs_sign_in from runtime_login_notices where runtime=? and scope=?",
+                (runtime, observation.scope),
+            ).fetchone()
+            if prior and prior["observed_ns"] >= observed_ns:
+                return False
+            notify = needs_login and not (prior and prior["needs_sign_in"])
+            if notify:
+                operator = (self._actors.resolve_operator_human() if human_actor_id is None
+                            else self._actors.require_human(human_actor_id))
+                # Human recipients have no worker wake semaphore. Keep the inbox
+                # row and incident transition in the same SQLite transaction.
+                self._insert_message(conn, operator, [operator], f"{runtime}: interactive sign-in required",
+                                     observation.inbox_remedy, [], "blocker", True, None)
+            conn.execute(
+                """insert into runtime_login_notices(runtime, scope, observed_ns, needs_sign_in)
+                   values(?,?,?,?) on conflict(runtime, scope) do update set
+                   observed_ns=excluded.observed_ns, needs_sign_in=excluded.needs_sign_in""",
+                (runtime, observation.scope, observed_ns, needs_login),
+            )
+        return notify
 
     def list_inbox(self, agent_id: str, unread_only: bool = True, include_closed: bool = False, limit: int = 20) -> list[dict]:
         self._db.init()

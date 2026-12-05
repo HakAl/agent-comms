@@ -101,7 +101,7 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
-def read_ledger(db_path: Path) -> LedgerSnapshot:
+def read_ledger(db_path: Path, *, logins_only: bool = False) -> LedgerSnapshot:
     """Read the ledger without creating, initializing or writing it.
 
     Raises ``sqlite3.Error`` when the file cannot be opened read-only.
@@ -114,6 +114,19 @@ def read_ledger(db_path: Path) -> LedgerSnapshot:
                 "select id, kind, role, runtime, team, project_root, spawn_json from actors order by id"
             ):
                 snapshot.actors.append(dict(row))
+        if _table_exists(conn, "codex_refresh_claims"):
+            columns = {row[1] for row in conn.execute("pragma table_info(codex_refresh_claims)")}
+            digest = "dead_digest" if "dead_digest" in columns else "null as dead_digest"
+            if {"dead_reason", "dead_at"} <= columns:
+                snapshot.dead_credentials = [
+                    dict(row)
+                    for row in conn.execute(
+                        f"select lineage_key, dead_reason, dead_at, {digest} from codex_refresh_claims "
+                        "where dead_reason is not null order by lineage_key"
+                    )
+                ]
+        if logins_only:
+            return snapshot
         if _table_exists(conn, "monitor_heartbeat"):
             row = conn.execute(
                 "select last_pass_at, pid, interval_seconds, monitor_version from monitor_heartbeat where id = 1"
@@ -136,14 +149,6 @@ def read_ledger(db_path: Path) -> LedgerSnapshot:
                 )
                 params = (*unmonitored, *terminal)
             snapshot.monitored_dispatch_count = int(conn.execute(monitored, params).fetchone()[0])
-        if _table_exists(conn, "codex_refresh_claims"):
-            snapshot.dead_credentials = [
-                dict(row)
-                for row in conn.execute(
-                    "select lineage_key, dead_reason, dead_at from codex_refresh_claims "
-                    "where dead_reason is not null order by lineage_key"
-                )
-            ]
     return snapshot
 
 

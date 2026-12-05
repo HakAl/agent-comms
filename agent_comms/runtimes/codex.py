@@ -7,7 +7,7 @@ import os
 import subprocess
 import tomllib
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import paths
@@ -36,7 +36,7 @@ from ..runtime_pins import (
     codex_versions_dir,
 )
 from ..schema import ValidationError
-from . import Rerender
+from . import LoginObservation, Rerender
 
 # Args the template gained after rows were stored, which rerender adds.
 ARGS_INTRODUCED = ("--json",)
@@ -137,7 +137,7 @@ def check_codex(
     if pin is None:
         return [check("runtime:codex", SKIP, "platform is not certified for codex (see platform)")]
     checks = [check_codex_custody(pin, run=run, bundle=bundle)]
-    checks.append(check_shared_auth(auth_source, operator_auth))
+    checks.append(_shared_login(auth_source, operator_auth).row)
     for worker in workers:
         worker_id = worker["id"]
         home_id = f"runtime:codex:home:{worker_id}"
@@ -168,16 +168,7 @@ def check_codex(
                 ),
             )
         )
-    for row in dead_credentials:
-        lineage = str(row["lineage_key"])
-        checks.append(
-            check(
-                f"runtime:codex:login:{lineage}",
-                FAIL,
-                f"expired login (refresh failed: {row['dead_reason']} since {row['dead_at']}); lineage {lineage}",
-                paths.codex_login_command(Path(lineage)),
-            )
-        )
+    checks.extend(item.row for item in _dead_logins(workers, dead_credentials) if item.state != "healthy")
     return checks
 
 
@@ -198,7 +189,7 @@ def _credentials_store(config: Path) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def check_shared_auth(link: Path | None = None, operator_auth: Path | None = None) -> dict:
+def _shared_login(link: Path | None = None, operator_auth: Path | None = None) -> LoginObservation:
     """``runtime:codex:auth``: the runtime's shared ``auth.json`` is a link
     to the operator's own login, and that login is a file Codex will share."""
     check_id = "runtime:codex:auth"
@@ -206,32 +197,68 @@ def check_shared_auth(link: Path | None = None, operator_auth: Path | None = Non
     operator_auth = (operator_auth or paths.operator_codex_auth()).expanduser()
     problem = paths.operator_codex_auth_problem(operator_auth)
     if problem:
-        return check(check_id, FAIL, problem, f"unset {paths.CODEX_HOME_ENV} and run doctor again")
+        return LoginObservation(check(check_id, FAIL, problem, f"unset {paths.CODEX_HOME_ENV} and run doctor again"))
     bind = home_prefix() + sh("agent-comms", "bind-codex-login")
     replace = f"{bind} --replace"
     config = operator_auth.parent / "config.toml"
     store = _credentials_store(config)
     if store in UNSHAREABLE_STORES:
-        return check(
+        return LoginObservation(check(
             check_id,
             FAIL,
             f"Codex keeps its login in the keyring ({CREDENTIALS_STORE_KEY} = {store!r} in {config}), which workers cannot share",
             f'set {CREDENTIALS_STORE_KEY} = "file" in {config} and run codex login',
-        )
+        ))
     if link.is_symlink():
         if os.path.realpath(link) == os.path.realpath(operator_auth):
             if operator_auth.is_file():
-                return check(check_id, OK, f"shared with your Codex login ({operator_auth})")
-            return check(check_id, FAIL, f"not logged in to Codex: {operator_auth} is missing", "codex login")
+                return LoginObservation(check(check_id, OK, f"shared with your Codex login ({operator_auth})"))
+            try:
+                operator_auth.stat()
+            except FileNotFoundError:
+                row = check(check_id, FAIL, f"not logged in to Codex: {operator_auth} is missing", "codex login")
+                return LoginObservation(row, "needs_sign_in", os.path.realpath(operator_auth), "codex login")
+            except OSError:
+                pass
+            return LoginObservation(check(check_id, FAIL, "cannot inspect the operator's Codex login"))
         current = os.readlink(link)
         if link.is_file():
-            return check(check_id, WARN, f"{link} links to {current}, not your Codex login ({operator_auth})", replace)
-        return check(check_id, FAIL, f"{link} links to {current}, which does not exist", replace)
+            return LoginObservation(check(check_id, WARN, f"{link} links to {current}, not your Codex login ({operator_auth})", replace))
+        return LoginObservation(check(check_id, FAIL, f"{link} links to {current}, which does not exist", replace))
     if link.is_file():
-        return check(check_id, WARN, f"separate worker login at {link}; your own Codex login ({operator_auth}) is not shared", replace)
+        return LoginObservation(check(check_id, WARN, f"separate worker login at {link}; your own Codex login ({operator_auth}) is not shared", replace))
     if link.exists():
-        return check(check_id, FAIL, f"{link} is neither a file nor a link; move it away", bind)
-    return check(check_id, FAIL, f"shared auth {link} is missing; workers share your own Codex login once it is bound", bind)
+        return LoginObservation(check(check_id, FAIL, f"{link} is neither a file nor a link; move it away", bind))
+    return LoginObservation(check(check_id, FAIL, f"shared auth {link} is missing; workers share your own Codex login once it is bound", bind))
+
+
+def dead_login_observation(lineage: str, reason: str, since: str, digest: str | None) -> LoginObservation:
+    """Only the still-current credential can require a fresh operator login."""
+    check_id = f"runtime:codex:login:{lineage}"
+    fix = paths.codex_login_command(Path(lineage))
+    row = check(check_id, FAIL, f"interactive sign-in required (refresh failed: {reason} since {since}); lineage {lineage}", fix)
+    if not digest:
+        return LoginObservation(check(check_id, WARN, "old refresh diagnosis has no credential digest to verify"))
+    from ..codex_auth_refresh import codex_auth_snapshot
+
+    current = codex_auth_snapshot(Path(lineage), now=datetime.now(timezone.utc))
+    if current["read_status"] != "ok" or current["auth_digest"] != digest:
+        if (current["ttl_seconds"] or 0) > 0:
+            return LoginObservation(check(check_id, OK, "the rejected credential has been replaced with a fresh login"), "healthy", lineage)
+        return LoginObservation(check(check_id, WARN, "could not verify the credential that failed refresh"))
+    remedy = "codex login" if fix == "codex login" else "Run agent-comms doctor for this worker's login command."
+    return LoginObservation(row, "needs_sign_in", lineage, inbox_remedy=remedy)
+
+
+def _worker_login_paths(workers: list[dict]) -> set[str]:
+    return {os.path.realpath(home / "auth.json") for worker in workers
+            if (home := _codex_home_of(worker)[0]) is not None}
+
+
+def _dead_logins(workers: list[dict], dead_credentials: list[dict]) -> list[LoginObservation]:
+    scopes = _worker_login_paths(workers)
+    return [dead_login_observation(row["lineage_key"], row["dead_reason"], row["dead_at"], row.get("dead_digest"))
+            for row in dead_credentials if not workers or row["lineage_key"] in scopes]
 
 
 class CodexRuntime:
@@ -275,6 +302,24 @@ class CodexRuntime:
         # Workers share the operator's own login, so it must not sit inside
         # the runtime state the link would be written to.
         return paths.operator_codex_auth_problem()
+
+    def login_check(self, pin, workers, dead_credentials, *, run, which) -> list[LoginObservation]:
+        if pin is None:
+            return []
+        shared = _shared_login()
+        scopes = _worker_login_paths(workers)
+        observations = _dead_logins(workers, dead_credentials)
+        if shared.state == "needs_sign_in" and shared.scope in scopes:
+            observations.append(shared)
+        elif shared.row["status"] == OK:
+            from ..codex_auth_refresh import access_token_remaining_seconds
+
+            path = paths.operator_codex_auth()
+            scope = os.path.realpath(path)
+            if scope in scopes and not any(item.scope == scope for item in observations):
+                if (access_token_remaining_seconds(path) or 0) > 0:
+                    observations.append(LoginObservation(shared.row, "healthy", scope))
+        return observations
 
     def doctor_checks(self, pin, snapshot, *, run, now, ledger, which=None) -> list[dict]:  # type: ignore[no-untyped-def]
         return check_codex(

@@ -98,14 +98,7 @@ class RefreshTest(unittest.TestCase):
             ("revoked", REFRESH_TOKEN_INVALIDATED_MESSAGE),
         ):
             with self.subTest(reason=reason):
-                with self.store.connection() as conn:
-                    conn.execute("update codex_refresh_claims set last_page_at=NULL")
-                with mock.patch.object(
-                    self.store, "send_message", wraps=self.store.send_message
-                ) as page:
-                    result = self.run_refresh(
-                        lambda h, b: {"ok": False, "output": output}
-                    )
+                result = self.run_refresh(lambda h, b: {"ok": False, "output": output})
                 self.assertEqual(
                     result,
                     {
@@ -124,16 +117,49 @@ class RefreshTest(unittest.TestCase):
                         hashlib.sha256(self.auth.read_bytes()).hexdigest(),
                     ),
                 )
-                self.assertEqual(row["last_page_at"], NOW.isoformat(timespec="seconds"))
                 self.assertIsNone(row["holder"])
-                self.assertEqual(
-                    page.call_args.args[3],
-                    "lineage_ordinal=0\noutcome=exec_failed\nactor_count=1\nremaining_seconds=0\ndead_reason="
-                    + reason,
-                )
-                with mock.patch.object(self.store, "send_message") as throttled:
-                    self.run_refresh(lambda h, b: {"ok": False, "output": output})
-                throttled.assert_not_called()
+                self.run_refresh(lambda h, b: {"ok": False, "output": output})
+                messages = self.store.list_inbox(HUMAN, unread_only=False)
+                self.assertEqual(len(messages), 1)
+                self.assertIn("interactive sign-in required", messages[0]["subject"])
+                self.assertEqual(messages[0]["priority"], "blocker")
+                body = self.store.read_message(HUMAN, messages[0]["id"])["body"]
+                self.assertIn("agent-comms doctor", body)
+                self.assertNotIn(self.key, body)
+
+    def test_monitor_and_direct_refresh_share_incident_and_rearm_after_login(self):
+        from agent_comms import monitor
+        from agent_comms.codex_auth_constants import REFRESH_SIGN_IN_MESSAGE
+
+        self.store.register_agent_actor("architect", "team", "architect", str(self.root), [])
+        self.store.register_agent_actor("worker", "team", "worker", str(self.root), [],
+                                       runtime="codex", owner="architect", spawn={"env": {"CODEX_HOME": str(self.home)}})
+        self._due_auth()
+        def failure(home, binary):
+            return {"ok": False, "output": REFRESH_SIGN_IN_MESSAGE}
+
+        with mock.patch.dict(os.environ, {"AGENT_COMMS_OPERATOR_ACTOR": "unknown"}):
+            with self.assertRaises(codex_auth_refresh.PageFailed):
+                self.run_refresh(failure)
+        self.assertEqual(self.store.list_inbox(HUMAN), [])
+        actions = monitor.check_runtime_logins(self.store.db_path, HUMAN)
+        self.assertEqual(actions, [{"status": "interactive_sign_in_required", "runtime": "codex"}])
+        self.assertEqual(monitor.check_runtime_logins(self.store.db_path, HUMAN), [])
+        self.run_refresh(failure)
+        with self.store.connection() as conn:
+            conn.execute("update codex_refresh_claims set last_page_at=null")
+        self.run_refresh(failure)
+        self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
+        self.auth.write_text('{"unverified":true}')
+        self.assertEqual(monitor.check_runtime_logins(self.store.db_path, HUMAN), [])
+        self._due_auth()
+        self.run_refresh(failure)
+        self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
+        self.auth.write_text(json.dumps({"access_token": jwt(int(NOW.timestamp()) + 3600)}))
+        self.assertEqual(self.run_refresh()["outcome"], "not_due")
+        self._due_auth()
+        self.run_refresh(failure)
+        self.assertEqual(len(self.store.list_inbox(HUMAN)), 2)
 
     def test_dead_unreadable_after_exec_and_unknown_output_do_not_record(self):
         from agent_comms.codex_auth_constants import REFRESH_TOKEN_EXPIRED_MESSAGE
@@ -171,10 +197,8 @@ class RefreshTest(unittest.TestCase):
                     ],
                     [None] * 3,
                 )
-                self.assertEqual(
-                    page.call_args.args[3],
-                    "lineage_ordinal=0\noutcome=exec_failed\nactor_count=1\nremaining_seconds=0",
-                )
+                page.assert_not_called()
+                self.assertEqual(self.store.list_inbox(HUMAN), [])
 
     def test_reused_refresh_token_is_a_dead_login(self):
         # Codex 0.164.0: the refresh token was exchanged by another process
@@ -183,13 +207,12 @@ class RefreshTest(unittest.TestCase):
         from agent_comms.codex_auth_constants import REFRESH_TOKEN_REUSED_MESSAGE
 
         self._due_auth()
-        with mock.patch.object(self.store, "send_message", wraps=self.store.send_message) as page:
-            result = self.run_refresh(lambda h, b: {"ok": False, "output": REFRESH_TOKEN_REUSED_MESSAGE})
+        result = self.run_refresh(lambda h, b: {"ok": False, "output": REFRESH_TOKEN_REUSED_MESSAGE})
         self.assertEqual(result, {"ok": False, "outcome": "exec_failed", "containment_failed": False, "dead_reason": "reused"})
         row = self._dead_row()
         self.assertEqual((row["dead_reason"], row["dead_at"]), ("reused", NOW.isoformat(timespec="seconds")))
         self.assertEqual(row["dead_digest"], hashlib.sha256(self.auth.read_bytes()).hexdigest())
-        self.assertIn("dead_reason=reused", page.call_args.args[3])
+        self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
         self.assertEqual(codex_auth_refresh.dead_credentials(self.store)[0]["dead_reason"], "reused")
 
     def test_reused_after_the_other_process_won_is_not_a_dead_login(self):
@@ -255,7 +278,8 @@ class RefreshTest(unittest.TestCase):
         row = self._dead_row()
         self.assertEqual(row["dead_digest"], hashlib.sha256(old_bytes).hexdigest())
         self.assertNotEqual(row["dead_digest"], hashlib.sha256(fresh).hexdigest())
-        self.assertIn("dead_reason=reused", page.call_args.args[3])
+        page.assert_not_called()
+        self.assertEqual(self.store.list_inbox(HUMAN), [])
         # The next pass meets the new login: the death record goes, nothing is due.
         self.assertEqual(self.run_refresh(lambda h, b: self.fail("no refresh of a fresh login")), {"outcome": "not_due", "ok": True})
         self.assertIsNone(self._dead_row()["dead_digest"])

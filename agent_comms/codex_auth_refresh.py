@@ -15,6 +15,7 @@ import uuid
 
 from . import runtime_pins
 from .codex_auth_constants import (
+    REFRESH_SIGN_IN_MESSAGE,
     REFRESH_TOKEN_EXPIRED_MESSAGE,
     REFRESH_TOKEN_INVALIDATED_MESSAGE,
     REFRESH_TOKEN_REUSED_MESSAGE,
@@ -53,6 +54,7 @@ def classify_refresh_failure(output: str | None) -> str | None:
             (REFRESH_TOKEN_EXPIRED_MESSAGE, "expired"),
             (REFRESH_TOKEN_INVALIDATED_MESSAGE, "revoked"),
             (REFRESH_TOKEN_REUSED_MESSAGE, "reused"),
+            (REFRESH_SIGN_IN_MESSAGE, "sign_in_required"),
         )
         if message in output
     ]
@@ -68,6 +70,16 @@ def dead_credentials(store) -> list[dict]:
                 "where dead_reason is not null order by lineage_key"
             )
         ]
+
+
+def _login_recovered(conn, lineage_key: str, observed_ns: int) -> None:
+    conn.execute(
+        """insert into runtime_login_notices(runtime, scope, observed_ns, needs_sign_in)
+           values('codex', ?, ?, 0) on conflict(runtime, scope) do update set
+           observed_ns=excluded.observed_ns, needs_sign_in=0
+           where observed_ns < excluded.observed_ns""",
+        (lineage_key, observed_ns),
+    )
 
 
 def _clear_dead(conn, lineage_key: str) -> None:
@@ -307,7 +319,6 @@ def _page(
     remaining_seconds: int | None = None,
     age_seconds: int | None = None,
     containment_failed: bool = False,
-    dead_reason: str | None = None,
 ) -> None:
     stamp = now.isoformat(timespec="seconds")
     cutoff = (now - timedelta(seconds=PAGE_THROTTLE_SECONDS)).isoformat(timespec="seconds")
@@ -330,8 +341,6 @@ def _page(
             body.append(f"remaining_seconds={remaining_seconds}")
         elif age_seconds is not None:
             body.append(f"age_seconds={age_seconds}")
-        if dead_reason is not None:
-            body.append(f"dead_reason={dead_reason}")
         store.send_message(operator, [operator], f"[codex refresh] lineage {lineage_ordinal}: {outcome}",
                            "\n".join(body), [],
                            priority="blocker", requires_ack=True)
@@ -382,6 +391,7 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
     """
     now = _now(now)
     auth_path = Path(codex_home) / "auth.json"
+    observed_ns = time.time_ns()
     due, before = _metadata(auth_path, now, sleep=sleep)
     with store._db.connection() as conn:
         row = conn.execute(
@@ -399,6 +409,8 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
     if due is False:
         with store._db.connection() as conn:
             conn.execute("update codex_refresh_claims set first_deferred_at=NULL where lineage_key=?", (lineage_key,))
+            if before[0] is not None:
+                _login_recovered(conn, lineage_key, observed_ns)
         return {"outcome": "not_due", "ok": True}
     if due is None:
         outcome = "due_metadata_invalid"
@@ -440,6 +452,7 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             sleep(grace)
             if store._dispatch.codex_lineage_holding(lineage_key):
                 return deferred_busy()
+            observed_ns = time.time_ns()
             after_due, after = _metadata(auth_path, now, sleep=sleep)
             if after_due is None:
                 _page(store, lineage_ordinal, "due_metadata_invalid", actor_count, lineage_key, now, **urgency)
@@ -447,6 +460,7 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             if after_due is False or _advanced(before, after):
                 with store._db.connection() as conn:
                     _clear_dead(conn, lineage_key)
+                    _login_recovered(conn, lineage_key, observed_ns)
                 return {"outcome": "refreshed_by_other", "ok": True}
             latest = after
         binary = refresh_binary()
@@ -465,10 +479,12 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             # the live one, so no death record and no page attach to it; a
             # login still unchanged is the dead one, and the digest recorded
             # as dead is of those same bytes, never of a later save.
+            observed_ns = time.time_ns()
             post_due, post, post_digest = _metadata_and_digest(auth_path, now, sleep=sleep)
             if not containment_failed and (post_due is False or _advanced(latest, post)):
                 with store._db.connection() as conn:
                     _clear_dead(conn, lineage_key)
+                    _login_recovered(conn, lineage_key, observed_ns)
                 return {"outcome": "refreshed_by_other", "ok": True}
             release_lease = not containment_failed
             dead_reason = classify_refresh_failure(
@@ -476,7 +492,7 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             )
             if dead_reason is not None:
                 digest = post_digest
-                if digest is None:
+                if digest is None or post_due is not True or containment_failed:
                     dead_reason = None
                 else:
                     with store._db.connection() as conn:
@@ -485,17 +501,17 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
                             "where lineage_key=?",
                             (dead_reason, stamp, digest, lineage_key),
                         )
-            _page(
-                store,
-                lineage_ordinal,
-                "exec_failed",
-                actor_count,
-                lineage_key,
-                now,
-                containment_failed=containment_failed,
-                dead_reason=dead_reason,
-                **urgency,
-            )
+            if dead_reason is not None:
+                from .runtimes.codex import dead_login_observation
+
+                observation = dead_login_observation(lineage_key, dead_reason, stamp, post_digest)
+                try:
+                    store._mailbox.observe_login("codex", observation, observed_ns)
+                except Exception as exc:
+                    raise PageFailed("page_failed") from exc
+            if containment_failed:
+                _page(store, lineage_ordinal, "exec_failed", actor_count, lineage_key, now,
+                      containment_failed=True, **urgency)
             result = {
                 "outcome": "exec_failed",
                 "ok": False,
@@ -504,12 +520,14 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             if dead_reason is not None:
                 result["dead_reason"] = dead_reason
             return result
+        observed_ns = time.time_ns()
         after_due, after = _metadata(auth_path, now, sleep=sleep)
         if after_due is None or not _advanced(before, after):
             _page(store, lineage_ordinal, "verify_failed", actor_count, lineage_key, now, **urgency)
             return {"outcome": "verify_failed", "ok": False}
         with store._db.connection() as conn:
             _clear_dead(conn, lineage_key)
+            _login_recovered(conn, lineage_key, observed_ns)
         return {"outcome": "refreshed", "ok": True}
     finally:
         if release_lease:

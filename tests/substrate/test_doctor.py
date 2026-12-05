@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -491,6 +492,100 @@ class ClaudeCheckTest(_Scratch):
         self.assertEqual(result["status"], doctor.OK, result)
         self.assertIsNone(result["fix"])
 
+    def test_inconclusive_claude_status_does_not_prescribe_login(self) -> None:
+        for rc, stdout in [(0, '{"loggedIn":"false"}'), (0, '{}'), (1, 'offline'), (2, '{"loggedIn":false}')]:
+            with self.subTest(rc=rc, stdout=stdout):
+                run = _runner({("--version",): {"stdout": "9.9.9"},
+                               ("auth", "status"): {"stdout": stdout, "returncode": rc}})
+                row = doctor.check_claude(self.pin, run=run)
+                self.assertEqual(row["status"], doctor.FAIL)
+                self.assertIn("could not determine", row["detail"])
+                self.assertNotIn("auth login", row["fix"] or "")
+
+    def test_monitor_once_pages_selected_human_once_until_recovery(self) -> None:
+        from agent_comms import monitor
+
+        second = "01J00000000000000000000002"
+        store = self.bootstrap(workers=("claude",), humans=(HUMAN, second))
+        argv = ["--db", str(self.db), "--human-actor-id", second, "--once"]
+        probe = {"stdout": '{"loggedIn":false}', "returncode": 1}
+        run = _runner({("--version",): {"stdout": self.pin.version}, ("auth", "status"): probe})
+        with mock.patch.object(monitor, "pin_for", return_value=self.pin), mock.patch.object(monitor.subprocess, "run", run):
+            self.assertEqual(monitor.main(argv), 0)
+            inbox = store.list_inbox(second)
+            self.assertEqual(len(inbox), 1)
+            self.assertTrue(inbox[0]["requires_ack"])
+            store.ack_message(second, inbox[0]["id"], "seen")
+            probe.update(stdout="temporary error", returncode=2)
+            monitor.main(argv)
+            probe.update(stdout='{"loggedIn":false}', returncode=1)
+            monitor.main(argv)
+            self.assertEqual(len(store.list_inbox(second, unread_only=False)), 1)
+            probe.update(stdout='{"loggedIn":true}', returncode=0)
+            monitor.main(argv)
+            probe.update(stdout='{"loggedIn":false}', returncode=1)
+            monitor.main(argv)
+        self.assertEqual(len(store.list_inbox(second, unread_only=False)), 2)
+        self.assertEqual(store.list_inbox(HUMAN), [])
+
+    def test_monitor_publication_rolls_back_and_ignores_a_late_result(self) -> None:
+        from agent_comms.runtimes import LoginObservation
+
+        store = self.bootstrap(workers=("claude",))
+        out = LoginObservation({}, "needs_sign_in", "profile", "claude auth login")
+        ok = LoginObservation({}, "healthy", "profile")
+        with store.connection() as conn:
+            conn.execute("""create trigger interrupted before insert on runtime_login_notices
+                            begin select raise(abort, 'interrupted'); end""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            store._mailbox.observe_login("claude", out, 1)
+        self.assertEqual(store.list_inbox(HUMAN), [])
+        with store.connection() as conn:
+            conn.execute("drop trigger interrupted")
+        store._mailbox.observe_login("claude", ok, 3)
+        self.assertFalse(store._mailbox.observe_login("claude", out, 2))
+        self.assertTrue(store._mailbox.observe_login("claude", out, 4))
+
+    def test_claude_probe_uses_worker_environment_and_scopes(self) -> None:
+        from agent_comms.runtimes.claude import RUNTIME
+
+        environments = []
+        def run(argv, **kwargs):
+            environments.append(kwargs["env"])
+            return (_completed(argv, stdout=self.pin.version) if argv[-1] == "--version" else
+                    _completed(argv, returncode=1, stdout='{"loggedIn":false}'))
+
+        custom = str((self.root / "operator-profile").resolve())
+        workers = [{"id": str(i), "spawn_json": json.dumps({"env": env})} for i, env in enumerate(
+            [{}, {}, {"CLAUDE_CONFIG_DIR": custom}, {"HOME": "/another-profile"}])]
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": custom, "ANTHROPIC_API_KEY": "synthetic"}):
+            results = RUNTIME.login_check(self.pin, workers, [], run=run, which=lambda _: "claude")
+        confirmed = [r for r in results if r.state == "needs_sign_in"]
+        self.assertEqual({r.scope for r in confirmed}, {str((Path.home() / ".claude").resolve()), custom})
+        self.assertEqual(len(confirmed), 2)
+        self.assertTrue(all("ANTHROPIC_API_KEY" not in e for e in environments))
+        self.assertEqual([e.get("CLAUDE_CONFIG_DIR") for e in environments], [None, None, custom, custom])
+        self.assertEqual(len([r for r in results if r.state == "unknown"]), 1)
+        self.assertTrue(all(custom not in r.inbox_remedy for r in confirmed))
+
+    def test_competing_monitor_connections_publish_one_message(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from agent_comms.runtimes import LoginObservation
+
+        store = self.bootstrap(workers=("claude",))
+        probes = [Store(self.db), Store(self.db)]
+        for probe in probes:
+            probe.init()
+        start = Barrier(2)
+        def publish(index):
+            start.wait(timeout=5)
+            observed = LoginObservation({}, "needs_sign_in", "one-login", "claude auth login")
+            return probes[index]._mailbox.observe_login("claude", observed, index + 1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(publish, [0, 1])), [False, True])
+        self.assertEqual(len(store.list_inbox(HUMAN)), 1)
+
     def test_version_failure_is_reported(self) -> None:
         broken = _runner({("--version",): {"stdout": "", "stderr": "boom", "returncode": 2}})
         result = doctor.check_claude(self.pin, run=broken)
@@ -754,6 +849,11 @@ class CodexCheckTest(_Scratch):
             {"lineage_key": str(self.root / "homes" / "b" / "auth.json"), "dead_reason": "revoked", "dead_at": "2026-09-02T00:00:00+00:00"},
             {"lineage_key": os.path.realpath(operator), "dead_reason": "expired", "dead_at": "2026-09-03T00:00:00+00:00"},
         ]
+        for row in dead:
+            credential = Path(row["lineage_key"])
+            credential.parent.mkdir(parents=True, exist_ok=True)
+            credential.write_text('{"last_refresh":"2026-01-01T00:00:00Z"}')
+            row["dead_digest"] = hashlib.sha256(credential.read_bytes()).hexdigest()
         results = doctor.check_codex(self.pin, [], dead, bundle=self.bundle, run=self.version)
         logins = [item for item in results if item["id"].startswith("runtime:codex:login:")]
         self.assertEqual(len(logins), 3)
