@@ -99,17 +99,11 @@ class ClaudeAdapter(ProcessSpawnAdapter):
     def _validate_rendered_command(self, command: str, context: DispatchContext) -> None:
         if context.recipient.get("runtime") not in self.supported_runtimes:
             return
-        try:
-            command_path = Path(command).resolve()
-        except (TypeError, ValueError, OSError) as exc:
-            detail = f"could not resolve rendered command: {exc}"
-        else:
-            detail = None
-        if detail is not None or command_path != claude_binary_path().resolve():
+        # Launch uses the worker's cwd. Check the command string that will be passed to it.
+        if command != str(claude_binary_path()):
             raise ClaudeSpawnRowNotPinnedError(
                 "Claude spawn command is not the pinned runtime custody binary; "
                 f"rendered command={command!r}; actor_id={context.recipient.get('id')!r}; "
-                f"{detail + '; ' if detail else ''}"
                 "recover with: re-register the actor using render_spawn('claude', actor_id)"
             )
 
