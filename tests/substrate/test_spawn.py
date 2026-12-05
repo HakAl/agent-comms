@@ -370,27 +370,39 @@ class RenderSpawnTest(unittest.TestCase):
         resolved_command = captured["child_command"][0]
         self.assertEqual(resolved_command, str(pinned_binary))
 
-    def test_claude_dispatch_accepts_symlink_to_pinned_binary(self) -> None:
+    def test_claude_versions_dir_requires_an_absolute_override(self) -> None:
+        name = runtime_pins.CLAUDE_VERSIONS_DIR_ENV
+        with mock.patch.dict(os.environ, {name: "relative-versions"}):
+            with self.assertRaisesRegex(ValidationError, name):
+                runtime_pins.claude_versions_dir()
+
+    def test_claude_versions_dir_normalizes_an_absolute_override(self) -> None:
+        name = runtime_pins.CLAUDE_VERSIONS_DIR_ENV
+        with mock.patch.dict(os.environ, {name: str(self.tmp / "unused" / ".." / "versions")}):
+            self.assertEqual(runtime_pins.claude_versions_dir(), self.tmp / "versions")
+
+    def test_claude_dispatch_rejects_alternate_spellings_of_pinned_binary(self) -> None:
         versions_dir = self.tmp / "claude-versions"
         pinned_binary = _write_claude_pin_stub(versions_dir)
         alias = self.tmp / "claude-alias"
         alias.symlink_to(pinned_binary)
         recipient = dict(self.actors["alpha-claude-worker"])
         spawn = render_spawn("claude", "alpha-claude-worker")
-        recipient["spawn"] = dict(spawn, command=str(alias))
-        captured = {}
-
-        with mock.patch.dict(os.environ, {"AGENT_COMMS_CLAUDE_VERSIONS_DIR": str(versions_dir)}):
-            with mock.patch.object(paths, "REPO_ROOT", self.tmp):
-                with _supervised_capture(captured):
-                    ClaudeAdapter(
-                        version_runner=lambda _binary: _version_result(runtime_pins.claude_pin().version),
-                        expected_sha256=_sha256(pinned_binary),
-                    ).dispatch(_context(recipient, self.tmp / "agent-comms.sqlite"))
-
-        resolved_command = captured["child_command"][0]
-        self.assertEqual(resolved_command, str(alias))
-        self.assertEqual(alias.resolve(), pinned_binary.resolve())
+        adapter = ClaudeAdapter(
+            version_runner=lambda _binary: _version_result(runtime_pins.claude_pin().version),
+            expected_sha256=_sha256(pinned_binary),
+        )
+        commands = [str(alias), os.path.relpath(pinned_binary), f"{versions_dir}/./{pinned_binary.name}"]
+        for command in commands:
+            with (
+                self.subTest(command=command),
+                mock.patch.dict(os.environ, {runtime_pins.CLAUDE_VERSIONS_DIR_ENV: str(versions_dir)}),
+                _supervised_capture({}) as launch,
+            ):
+                recipient["spawn"] = dict(spawn, command=command)
+                with self.assertRaises(ClaudeSpawnRowNotPinnedError):
+                    adapter.dispatch(_context(recipient, self.tmp / "agent-comms.sqlite"))
+                launch.assert_not_called()
 
     def test_claude_dispatch_rejects_symlink_to_different_executable(self) -> None:
         versions_dir = self.tmp / "claude-versions"

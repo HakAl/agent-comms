@@ -64,6 +64,18 @@ def current_platform() -> str:
     return f"{sys.platform}-{_platform.machine().lower()}"
 
 
+def _absolute_path_override(name: str) -> Path | None:
+    override = os.environ.get(name)
+    if not override:
+        return None
+    path = Path(override).expanduser()
+    if not path.is_absolute():
+        from .schema import ValidationError
+
+        raise ValidationError(f"{name}={override!r} is not an absolute path; set it to one")
+    return Path(os.path.normpath(path))
+
+
 def runtime_pins_path() -> Path:
     """The manifest this process reads: the shipped file, or the override.
 
@@ -75,15 +87,7 @@ def runtime_pins_path() -> Path:
     path chosen here. The module constant is read at call time so a test
     that patches it keeps its effect.
     """
-    override = os.environ.get(RUNTIME_PINS_ENV)
-    if override:
-        path = Path(override).expanduser()
-        if not path.is_absolute():
-            from .schema import ValidationError
-
-            raise ValidationError(f"{RUNTIME_PINS_ENV}={override!r} is not an absolute path; set it to one")
-        return Path(os.path.normpath(path))
-    return RUNTIME_PINS_PATH
+    return _absolute_path_override(RUNTIME_PINS_ENV) or RUNTIME_PINS_PATH
 
 
 def load_runtime_pins() -> dict:
@@ -143,9 +147,9 @@ def _runtime_entry(runtime: str) -> dict:
 
 
 def claude_versions_dir() -> Path:
-    override = os.environ.get(CLAUDE_VERSIONS_DIR_ENV)
-    if override:
-        return Path(override).expanduser()
+    override = _absolute_path_override(CLAUDE_VERSIONS_DIR_ENV)
+    if override is not None:
+        return override
     from .paths import runtime_root
 
     return runtime_root() / "runtime-custody"
@@ -185,14 +189,9 @@ def codex_versions_dir() -> Path:
     check and launch run in the worker's, so a relative path could verify one
     bundle and start another.
     """
-    override = os.environ.get(CODEX_VERSIONS_DIR_ENV)
-    if override:
-        path = Path(override).expanduser()
-        if not path.is_absolute():
-            from .schema import ValidationError
-
-            raise ValidationError(f"{CODEX_VERSIONS_DIR_ENV}={override!r} is not an absolute path; set it to one")
-        return Path(os.path.normpath(path))
+    override = _absolute_path_override(CODEX_VERSIONS_DIR_ENV)
+    if override is not None:
+        return override
     from .paths import runtime_root
 
     return runtime_root() / "runtime-custody" / "codex"

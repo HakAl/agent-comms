@@ -508,6 +508,11 @@ class UpgradeCompatibilityTest(unittest.TestCase):
             "actor_id", "agent_comms_home", "claude_binary", "claude_settings", "codex_binary", "codex_home",
             "db_path", "mcp_command", "message_id", "project_root", "python", "worker_prompt",
         },
+        # 34 requires the exact Claude custody path with the same placeholders.
+        34: {
+            "actor_id", "agent_comms_home", "claude_binary", "claude_settings", "codex_binary", "codex_home",
+            "db_path", "mcp_command", "message_id", "project_root", "python", "worker_prompt",
+        },
     }
 
     def test_spawn_placeholders_are_recorded_for_this_contract(self) -> None:
@@ -537,18 +542,20 @@ class UpgradeCompatibilityTest(unittest.TestCase):
                 code_identity.require_fresh_module()
         self.assertIn(f"v30 -> v{code_identity.CONTRACT_VERSION}", str(raised.exception))
 
-    def test_a_server_loaded_at_contract_32_must_reconnect(self) -> None:
-        # A v32 server launches a Claude worker without the shell startup
-        # pins, so on bash every worker command would load .bashrc.
+    def test_a_server_loaded_before_the_claude_launch_checks_must_reconnect(self) -> None:
         from agent_comms import code_identity
 
-        loaded_surface = {"agent_comms/adapters/claude.py": "before-shell-startup-pins"}
-        with mock.patch.object(code_identity, "LOADED_CODE_IDENTITY", code_identity._identity_from_surface(loaded_surface)), \
-                mock.patch.object(code_identity, "LOADED_SURFACE", loaded_surface), \
-                mock.patch.object(code_identity, "LOADED_CONTRACT_VERSION", 32):
-            with self.assertRaises(code_identity.StaleModuleError) as raised:
-                code_identity.require_fresh_module()
-        self.assertIn("v32 -> v33", str(raised.exception))
+        for version, change in ((32, "before-shell-startup-pins"), (33, "before-exact-custody-path")):
+            loaded_surface = {"agent_comms/adapters/claude.py": change}
+            with (
+                self.subTest(version=version),
+                mock.patch.object(code_identity, "LOADED_CODE_IDENTITY", code_identity._identity_from_surface(loaded_surface)),
+                mock.patch.object(code_identity, "LOADED_SURFACE", loaded_surface),
+                mock.patch.object(code_identity, "LOADED_CONTRACT_VERSION", version),
+            ):
+                with self.assertRaises(code_identity.StaleModuleError) as raised:
+                    code_identity.require_fresh_module()
+                self.assertIn(f"v{version} -> v{code_identity.CONTRACT_VERSION}", str(raised.exception))
 
     def test_a_server_loaded_at_contract_31_must_reconnect(self) -> None:
         # Lookout LINUX-PINS-003 R2: a v31 server pins the startup settings

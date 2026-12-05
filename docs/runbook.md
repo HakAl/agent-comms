@@ -574,6 +574,11 @@ the certification fixture the snapshot ran `.bash_profile` and `.bashrc`
 once each under bash, and `.zshrc` once under zsh; your own login profile
 may source more.
 
+Claude worker commands must use the exact absolute path to the pinned binary.
+If you set `AGENT_COMMS_CLAUDE_VERSIONS_DIR`, use an absolute directory.
+If a stored command uses a relative path or a symlink alias, re-register
+the actor with the standard Claude spawn template (`{claude_binary}`).
+
 For Claude, a `spawn.env` that sets `SHLVL`, `BASH_ENV` or `ENV` is refused
 before the worker starts, and so is a stored spawn row with a second
 `--settings` option or the joined `--settings=...` form (recover with
