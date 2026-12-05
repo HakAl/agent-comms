@@ -27,6 +27,7 @@ import hashlib
 import os
 import plistlib
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -36,6 +37,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import paths
+from .fsutil import atomic_write_text
 from .schema import ValidationError
 
 LAUNCHD = "launchd"
@@ -43,6 +45,10 @@ SYSTEMD = "systemd"
 
 LAUNCHD_LABEL = "com.agent-comms.monitor"
 SYSTEMD_NAME = "agent-comms-monitor"
+# Keep the first line emitted by v0.3.0 for upgrades.
+SYSTEMD_HEADER = "# Written by `agent-comms service install`; run it again to change this file.\n"
+PLIST_HEADER = b'<?xml version="1.0" encoding="UTF-8"?>\n<!-- Written by agent-comms service install. -->\n'
+
 
 # Resolver overrides the monitor (or a worker launch it performs) reads. The
 # unit writes each one: the installer's value when it was set, empty when not.
@@ -246,7 +252,7 @@ def _systemd_quote(value: str, *, command: bool) -> str:
 def render_systemd_unit(spec: ServiceSpec) -> str:
     spec.validate()
     lines = [
-        "# Written by `agent-comms service install`; run it again to change this file.",
+        SYSTEMD_HEADER.rstrip("\n"),
         "[Unit]",
         "Description=agent-comms monitor" + (f" ({spec.runtime_root})".replace("%", "%%") if not spec.default_root else ""),
         "",
@@ -272,7 +278,7 @@ def render_systemd_unit(spec: ServiceSpec) -> str:
 
 def render_launchd_plist(spec: ServiceSpec, label: str) -> bytes:
     spec.validate()
-    return plistlib.dumps(
+    plist = plistlib.dumps(
         {
             "Label": label,
             "ProgramArguments": spec.argv(),
@@ -287,6 +293,7 @@ def render_launchd_plist(spec: ServiceSpec, label: str) -> bytes:
         },
         sort_keys=True,
     )
+    return PLIST_HEADER + plist.split(b"\n", 1)[1]
 
 
 # --- state -----------------------------------------------------------------
@@ -360,15 +367,7 @@ class LaunchdBackend:
         if printed is None:
             return state
         state.loaded = True
-        # Only the job's own keys, one tab deep: the nested coalition blocks
-        # further down reuse the key `state`.
-        values: dict[str, str] = {}
-        for line in printed.stdout.splitlines():
-            if not line.startswith("\t") or line.startswith("\t\t"):
-                continue
-            key, separator, value = line.strip().partition(" = ")
-            if separator:
-                values.setdefault(key, value)
+        values = self._job_properties(printed)
         state.detail = values.get("state", "")
         state.running = state.detail == "running"
         pid = values.get("pid", "")
@@ -378,9 +377,20 @@ class LaunchdBackend:
             state.last_exit = last_exit
         return state
 
-    def _bootout(self) -> None:
-        if self._print() is None:
-            return
+    @staticmethod
+    def _job_properties(printed: subprocess.CompletedProcess[str]) -> dict[str, str]:
+        # Only the job's own keys, one tab deep: the nested coalition blocks
+        # further down reuse the key `state`.
+        values: dict[str, str] = {}
+        for line in printed.stdout.splitlines():
+            if not line.startswith("\t") or line.startswith("\t\t"):
+                continue
+            key, separator, value = line.strip().partition(" = ")
+            if separator:
+                values.setdefault(key, value)
+        return values
+
+    def _bootout_loaded(self) -> None:
         completed = self.run(["launchctl", "bootout", self.target])
         if completed.returncode != 0:
             raise _fail(f"launchctl bootout {self.target}", completed)
@@ -397,9 +407,13 @@ class LaunchdBackend:
         if completed.returncode != 0:
             raise _fail(f"launchctl bootstrap {self.domain} {self.unit_path}", completed)
 
-    def install(self, spec: ServiceSpec) -> None:
+    def install(self, spec: ServiceSpec, *, replace: bool = False) -> None:
         content = self.render(spec)
-        self._bootout()
+        printed = self._print()
+        source = self._job_properties(printed).get("path", "") if printed is not None else None
+        _check_install_target(self.unit_path, PLIST_HEADER, source, replace=replace)
+        if printed is not None:
+            self._bootout_loaded()
         _write_private(self.unit_path, content)
         self._bootstrap()
 
@@ -416,10 +430,11 @@ class LaunchdBackend:
             raise _fail(f"launchctl kickstart {self.target}", completed)
 
     def stop(self) -> None:
-        self._bootout()
+        if self._print() is not None:
+            self._bootout_loaded()
 
     def uninstall(self) -> None:
-        self._bootout()
+        self.stop()
         self.unit_path.unlink(missing_ok=True)
 
 
@@ -484,10 +499,24 @@ class SystemdBackend:
             state.linger = linger.stdout.strip().split("=", 1)[1] == "yes"
         return state
 
-    def install(self, spec: ServiceSpec) -> None:
+    def _unit_source(self) -> str | None:
+        shown = self._systemctl("show", self.unit, "--property=LoadState,ActiveState,FragmentPath")
+        values = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+        if not values.get("LoadState") or not values.get("ActiveState"):
+            raise ServiceError(f"systemctl show {self.unit} did not report LoadState and ActiveState")
+        if values["LoadState"] == "not-found" and values["ActiveState"] == "inactive" and not values.get("FragmentPath"):
+            return None
+        return values.get("FragmentPath", "")
+
+    def install(self, spec: ServiceSpec, *, replace: bool = False) -> None:
         content = self.render(spec)
+        source = self._unit_source()
+        _check_install_target(self.unit_path, SYSTEMD_HEADER.encode(), source, replace=replace)
         _write_private(self.unit_path, content)
         self._systemctl("daemon-reload")
+        selected = self._unit_source()
+        if not _same_unit_path(selected, self.unit_path):
+            raise ServiceError(f"systemd did not select {self.unit_path} after reload (fragment: {selected!r}); check unit precedence")
         self._systemctl("enable", self.unit)
         self._systemctl("restart", self.unit)
 
@@ -519,17 +548,42 @@ class SystemdBackend:
         self._systemctl("daemon-reload")
 
 
+def _same_unit_path(source: str | None, path: Path) -> bool:
+    return bool(source and os.path.isabs(source) and os.path.realpath(source) == os.path.realpath(path))
+
+
+def _check_install_target(path: Path, header: bytes, source: str | None, *, replace: bool) -> None:
+    """A missing manager job has source None; an unknown origin on a visible job is empty."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        mode = None
+    except OSError as exc:
+        raise ServiceError(f"cannot inspect service file {path}: {exc}") from exc
+
+    if mode is not None and not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+        raise ServiceError(f"cannot install over {path}: expected a regular file or symlink")
+    if replace:
+        return
+    if mode is None and source is None:
+        return
+    if mode is not None and stat.S_ISREG(mode) and (source is None or _same_unit_path(source, path)):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as existing:
+                if stat.S_ISREG(os.fstat(fd).st_mode) and existing.read(len(header)) == header:
+                    return
+        except OSError as exc:
+            raise ServiceError(f"cannot read service file {path}: {exc}") from exc
+    origin = "" if source is None else f" (manager source: {source or 'unknown'})"
+    raise ServiceError(
+        f"cannot confirm agent-comms owns {path}{origin}; to replace this service, run service install again with --replace"
+    )
+
+
 def _write_private(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".new")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(path, content.decode("utf-8"), mode=0o600)
 
 
 def make_backend(spec_suffix: str, *, platform: str | None = None, run: Runner = run_command):
@@ -632,6 +686,7 @@ def install(
     *,
     alive: Callable[[int], bool] = pid_alive,
     now: datetime | None = None,
+    replace: bool = False,
 ) -> dict:
     before = backend.state()
     view = read_ledger_view(spec.db_path)
@@ -642,7 +697,7 @@ def install(
             "two monitors on one ledger is not supported. Stop that one first (Ctrl-C in its terminal), then install"
         )
     spec.log_file.parent.mkdir(parents=True, exist_ok=True)
-    backend.install(spec)
+    backend.install(spec, replace=replace)
     result = {
         "ok": True,
         "action": "install",

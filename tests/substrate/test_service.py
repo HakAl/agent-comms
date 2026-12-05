@@ -109,6 +109,7 @@ class FakeLaunchctl:
             self._lingering = self.linger_prints
             return completed(argv)
         if verb == "bootstrap":
+            self.printed = LAUNCHD_RUNNING.replace("/opt/example/LaunchAgents/com.agent-comms.monitor.plist", argv[3])
             self.loaded = True
             return completed(argv)
         if verb == "kickstart":
@@ -134,11 +135,12 @@ def systemd_show(**values):
 
 
 class FakeSystemctl:
-    def __init__(self, *, show=None, linger="yes", fail=(), cat_rc=0):
+    def __init__(self, *, show=None, linger="yes", fail=(), cat_rc=0, install_show=None):
         self.show = systemd_show() if show is None else show
         self.linger = linger
         self.fail = set(fail)
         self.cat_rc = cat_rc
+        self.install_show = install_show
         self.calls: list[list[str]] = []
 
     def __call__(self, argv):
@@ -152,6 +154,13 @@ class FakeSystemctl:
         if verb in self.fail:
             return completed(argv, 1, stderr=f"Failed to {verb} unit")
         if verb == "show":
+            if argv[-1] == "--property=LoadState,ActiveState,FragmentPath":
+                if self.install_show is not None:
+                    return completed(argv, 0, stdout=self.install_show)
+                fragment = self.unit_dir / argv[3]
+                if fragment.is_file():
+                    return completed(argv, 0, stdout=systemd_show(FragmentPath=str(fragment)))
+                return completed(argv, 0, stdout=systemd_show(LoadState="not-found", ActiveState="inactive"))
             return completed(argv, 0, stdout=self.show)
         if verb == "cat":
             return completed(argv, self.cat_rc)
@@ -261,6 +270,7 @@ class _Scratch(unittest.TestCase):
         return service.LaunchdBackend(suffix, run=runner, agents_dir=self.units, uid=UID, sleep=self.sleeps.append)
 
     def systemd(self, runner, suffix="") -> service.SystemdBackend:
+        runner.unit_dir = self.units
         return service.SystemdBackend(suffix, run=runner, unit_dir=self.units, user="alice")
 
     def heartbeat(self, db_path: Path) -> int:
@@ -616,6 +626,18 @@ class LaunchdBackendTest(_Scratch):
     LABEL = "com.agent-comms.monitor"
     TARGET = f"gui/{UID}/com.agent-comms.monitor"
 
+    def test_unmarked_plist_is_preserved_before_bootout(self) -> None:
+        runner = FakeLaunchctl(loaded=True)
+        backend = self.launchd(runner)
+        old = plistlib.dumps({"Label": backend.label, "ProgramArguments": ["my-monitor"]})
+        self.units.mkdir()
+        backend.unit_path.write_bytes(old)
+        with self.assertRaisesRegex(service.ServiceError, "--replace"):
+            backend.install(self.spec())
+        self.assertEqual(backend.unit_path.read_bytes(), old)
+        self.assertTrue(runner.loaded)
+        self.assertNotIn("bootout", runner.verbs())
+
     def test_label_and_unit_path_carry_the_suffix(self) -> None:
         backend = self.launchd(FakeLaunchctl(), suffix="0123456789")
         self.assertEqual(backend.label, "com.agent-comms.monitor.0123456789")
@@ -648,7 +670,7 @@ class LaunchdBackendTest(_Scratch):
         backend.unit_path.parent.mkdir(parents=True)
         backend.unit_path.write_bytes(b"old")
         os.chmod(backend.unit_path, 0o644)
-        backend.install(self.spec())
+        backend.install(self.spec(), replace=True)
         self.assertEqual(runner.verbs(), ["print", "bootout", "print", "print", "print", "bootstrap"])
         self.assertEqual(len(self.sleeps), 2)
         self.assertEqual(stat.S_IMODE(backend.unit_path.stat().st_mode), 0o600)
@@ -819,6 +841,17 @@ class LaunchdBackendTest(_Scratch):
 
 
 class SystemdBackendTest(_Scratch):
+    def test_unmarked_unit_is_preserved_before_reload(self) -> None:
+        runner = FakeSystemctl()
+        backend = self.systemd(runner)
+        old = b"[Unit]\nDescription=My monitor\n"
+        self.units.mkdir()
+        backend.unit_path.write_bytes(old)
+        with self.assertRaisesRegex(service.ServiceError, "--replace"):
+            backend.install(self.spec())
+        self.assertEqual(backend.unit_path.read_bytes(), old)
+        self.assertFalse(any(c[0] in ("daemon-reload", "enable", "restart") for c in runner.systemctl_calls()))
+
     UNIT = "agent-comms-monitor.service"
 
     def test_unit_name_and_path_carry_the_suffix(self) -> None:
@@ -839,7 +872,11 @@ class SystemdBackendTest(_Scratch):
         backend = self.systemd(runner)
         spec = self.spec()
         backend.install(spec)
-        self.assertEqual(runner.systemctl_calls(), [["daemon-reload"], ["enable", self.UNIT], ["restart", self.UNIT]])
+        self.assertEqual(runner.systemctl_calls(), [
+            ["show", self.UNIT, "--property=LoadState,ActiveState,FragmentPath"],
+            ["daemon-reload"], ["show", self.UNIT, "--property=LoadState,ActiveState,FragmentPath"],
+            ["enable", self.UNIT], ["restart", self.UNIT],
+        ])
         self.assertEqual(stat.S_IMODE(backend.unit_path.stat().st_mode), 0o600)
         self.assertEqual(unit_command(backend.unit_path.read_text()), spec.argv())
         self.assertEqual([path.name for path in self.units.iterdir()], [self.UNIT])
@@ -851,7 +888,7 @@ class SystemdBackendTest(_Scratch):
         first = backend.unit_path.read_bytes()
         backend.install(self.spec())
         self.assertEqual(backend.unit_path.read_bytes(), first)
-        self.assertEqual(runner.systemctl_calls()[3:], [["daemon-reload"], ["enable", self.UNIT], ["restart", self.UNIT]])
+        self.assertEqual(runner.systemctl_calls()[:5], runner.systemctl_calls()[5:])
 
     def test_an_invalid_spec_changes_nothing(self) -> None:
         runner = FakeSystemctl()
@@ -1071,6 +1108,124 @@ class LedgerViewTest(_Scratch):
         self.assertIn("3 dispatches are in flight", service.workers_note(service.LedgerView(exists=True, in_flight=3)))
 
 
+class InstallOwnershipTest(_Scratch):
+    def backends(self):
+        return (self.launchd(FakeLaunchctl()), self.systemd(FakeSystemctl()))
+
+    def test_symlinks_require_replace_and_the_referent_is_untouched(self) -> None:
+        self.units.mkdir()
+        for backend in self.backends():
+            for dangling in (True, False):
+                with self.subTest(manager=backend.name, dangling=dangling):
+                    target = self.root / f"target-{backend.name}-{dangling}"
+                    if not dangling:
+                        target.write_bytes(backend.render(self.spec()))
+                    backend.unit_path.symlink_to(target)
+                    with self.assertRaisesRegex(service.ServiceError, "--replace"):
+                        backend.install(self.spec())
+                    self.assertTrue(backend.unit_path.is_symlink())
+                    backend.install(self.spec(path_env="/bin"), replace=True)
+                    self.assertFalse(backend.unit_path.is_symlink())
+                    self.assertEqual(target.exists(), not dangling)
+                    if not dangling:
+                        self.assertEqual(target.read_bytes(), backend.render(self.spec()))
+                    backend.unit_path.unlink()
+
+    def test_special_files_are_refused_even_with_replace(self) -> None:
+        self.units.mkdir()
+        for backend in self.backends():
+            with self.subTest(manager=backend.name):
+                os.mkfifo(backend.unit_path)
+                with self.assertRaisesRegex(service.ServiceError, "regular file"):
+                    backend.install(self.spec(), replace=True)
+                self.assertTrue(backend.unit_path.is_fifo())
+
+    def test_owner_can_read_the_installed_file_even_with_a_restrictive_umask(self) -> None:
+        self.units.mkdir()
+        backend = self.launchd(FakeLaunchctl())
+        previous = os.umask(0o777)
+        try:
+            backend.install(self.spec())
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(backend.unit_path.stat().st_mode), 0o600)
+
+    def test_loaded_foreign_service_is_preserved_with_or_without_a_local_file(self) -> None:
+        launch = FakeLaunchctl(loaded=True)
+        linux = FakeSystemctl(install_show=systemd_show(FragmentPath="/another/monitor.service"))
+        self.units.mkdir()
+        for backend, runner in ((self.launchd(launch), launch), (self.systemd(linux), linux)):
+            for marked in (False, True):
+                with self.subTest(manager=backend.name, marked=marked):
+                    if marked:
+                        backend.unit_path.write_bytes(backend.render(self.spec()))
+                    with self.assertRaisesRegex(service.ServiceError, "--replace"):
+                        backend.install(self.spec(path_env="/bin"))
+                    self.assertEqual(backend.unit_path.exists(), marked)
+                    if marked:
+                        self.assertEqual(backend.unit_path.read_bytes(), backend.render(self.spec()))
+                    self.assertFalse(any(action in call for call in runner.calls for action in ("bootout", "bootstrap", "daemon-reload", "restart", "enable")))
+
+    def test_generated_linux_header_is_compatible_with_0_3_0(self) -> None:
+        backend = self.systemd(FakeSystemctl())
+        self.units.mkdir()
+        backend.unit_path.write_bytes(b"# Written by `agent-comms service install`; run it again to change this file.\n[Unit]\n")
+        spec = self.spec(path_env="/bin")
+        backend.install(spec)
+        self.assertEqual(backend.unit_path.read_bytes(), backend.render(spec))
+
+    def test_legacy_plist_requires_one_explicit_replacement(self) -> None:
+        backend = self.launchd(FakeLaunchctl())
+        self.units.mkdir()
+        old = plistlib.dumps(plistlib.loads(backend.render(self.spec())))
+        backend.unit_path.write_bytes(old)
+        with self.assertRaisesRegex(service.ServiceError, "--replace"):
+            backend.install(self.spec())
+        self.assertEqual(backend.unit_path.read_bytes(), old)
+        backend.install(self.spec(), replace=True)
+        changed = self.spec(path_env="/bin")
+        backend.install(changed)
+        self.assertEqual(backend.unit_path.read_bytes(), backend.render(changed))
+
+    def test_systemd_query_errors_and_incomplete_results_do_not_allow_replacement(self) -> None:
+        for runner in (FakeSystemctl(fail={"show"}), FakeSystemctl(install_show="ActiveState=inactive\n")):
+            backend = self.systemd(runner)
+            with self.assertRaises(service.ServiceError):
+                backend.install(self.spec(), replace=True)
+            self.assertFalse(backend.unit_path.exists())
+            self.assertEqual([call[0] for call in runner.systemctl_calls()], ["show"])
+
+    def test_systemd_not_found_but_active_job_requires_replace(self) -> None:
+        runner = FakeSystemctl(install_show=systemd_show(LoadState="not-found", ActiveState="active"))
+        backend = self.systemd(runner)
+        with self.assertRaisesRegex(service.ServiceError, "--replace"):
+            backend.install(self.spec())
+        self.assertFalse(backend.unit_path.exists())
+
+    def test_replace_does_not_restart_another_systemd_fragment_if_it_still_wins(self) -> None:
+        runner = FakeSystemctl(install_show=systemd_show(FragmentPath="/another/monitor.service"))
+        backend = self.systemd(runner)
+        with self.assertRaisesRegex(service.ServiceError, "did not select"):
+            backend.install(self.spec(), replace=True)
+        self.assertEqual([call[0] for call in runner.systemctl_calls()], ["show", "daemon-reload", "show"])
+
+    def test_explicit_takeover_uses_the_new_systemd_fragment(self) -> None:
+        runner = FakeSystemctl(install_show=systemd_show(FragmentPath="/another/monitor.service"))
+        backend = self.systemd(runner)
+
+        def select_new_fragment(argv):
+            result = runner(argv)
+            if argv[2] == "daemon-reload":
+                runner.install_show = systemd_show(FragmentPath=str(backend.unit_path))
+            return result
+
+        backend.run = select_new_fragment
+        backend.install(self.spec(), replace=True)
+        backend.install(self.spec(path_env="/bin"))
+        self.assertEqual(backend.unit_path.read_bytes(), backend.render(self.spec(path_env="/bin")))
+        self.assertEqual([c[0] for c in runner.systemctl_calls()].count("restart"), 2)
+
+
 class OperationsTest(_Scratch):
     def test_install_refuses_while_a_monitor_outside_the_service_is_alive(self) -> None:
         spec = self.spec()
@@ -1080,7 +1235,7 @@ class OperationsTest(_Scratch):
         )), s)):
             with self.subTest(backend=backend.name):
                 with self.assertRaises(service.ServiceError) as raised:
-                    service.install(spec, backend, alive=lambda _pid: True)
+                    service.install(spec, backend, replace=True, alive=lambda _pid: True)
                 self.assertIn(f"pid {pid}", str(raised.exception))
                 self.assertIn("two monitors", str(raised.exception))
                 self.assertFalse(backend.unit_path.exists())
@@ -1101,6 +1256,9 @@ class OperationsTest(_Scratch):
         printed = LAUNCHD_RUNNING.replace("pid = 4242", f"pid = {pid}")
         runner = FakeLaunchctl(loaded=True, printed=printed)
         backend = self.launchd(runner)
+        self.units.mkdir()
+        backend.unit_path.write_bytes(backend.render(spec))
+        runner.printed = printed.replace("/opt/example/LaunchAgents/com.agent-comms.monitor.plist", str(backend.unit_path))
         result = service.install(spec, backend, alive=lambda _pid: True)
         self.assertTrue(result["ok"])
         self.assertIn("bootstrap", runner.verbs())
@@ -1336,6 +1494,28 @@ class CliTest(_Scratch):
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["command"][1:3], ["--db", str(ledger)])
         self.assertEqual(payload["environment"]["AGENT_COMMS_DB"], "")
+
+    def test_replace_flag_adopts_a_foreign_unit_on_both_managers(self) -> None:
+        self.units.mkdir()
+        for backend in (self.launchd(FakeLaunchctl()), self.systemd(FakeSystemctl())):
+            with self.subTest(manager=backend.name):
+                backend.unit_path.write_bytes(b"hand-installed")
+                args = ("service", "install", "--human-actor-id", HUMAN)
+                code, payload = self.run_cli(*args, backend=backend)
+                self.assertEqual(code, 2)
+                self.assertIn(str(backend.unit_path), payload["error"])
+                self.assertEqual(backend.unit_path.read_bytes(), b"hand-installed")
+                code, payload = self.run_cli(*args, "--replace", backend=backend)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(self.run_cli(*args, backend=backend)[0], 0)
+
+    def test_replace_is_install_only(self) -> None:
+        runner = FakeLaunchctl()
+        for verb in ("start", "stop", "uninstall", "status"):
+            code, payload = self.run_cli("service", verb, "--replace", backend=self.launchd(runner))
+            self.assertEqual(code, 2)
+            self.assertIn("--replace", payload["error"])
+        self.assertEqual(runner.calls, [])
 
     def test_install_without_the_human_actor_is_refused(self) -> None:
         runner = FakeLaunchctl()
