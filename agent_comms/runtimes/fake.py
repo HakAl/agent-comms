@@ -61,6 +61,9 @@ class FakeRuntime:
     def provision_absent(self) -> dict:
         return {}
 
+    def login_check(self, pin, workers, dead_credentials, *, run, which) -> list:
+        return []
+
     def doctor_checks(self, pin, snapshot, *, run, now, ledger, which=None) -> list[dict]:  # type: ignore[no-untyped-def]
         return []
 

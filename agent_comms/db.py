@@ -458,6 +458,14 @@ class Database:
                   foreign key(supersedes_handoff_id) references handoffs(id)
                 );
 
+                create table if not exists runtime_login_notices(
+                  runtime text not null,
+                  scope text not null,
+                  observed_ns integer not null,
+                  needs_sign_in integer not null,
+                  primary key(runtime, scope)
+                );
+
                 create table if not exists codex_refresh_claims(
                   lineage_key text primary key,
                   holder text,

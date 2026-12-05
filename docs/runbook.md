@@ -34,7 +34,7 @@ nothing and repairs nothing.
 | `runtime:claude` | custody copy, digest, version, login (the custody copy shares your Claude Code login) | `install` command printed; `claude auth login` |
 | `runtime:codex`, `runtime:codex:auth` | custody copy; the runtime's shared `auth.json` links to your own Codex login, which is a file Codex can share | `agent-comms custody codex`; `codex login`; `agent-comms bind-codex-login` (with `--replace` for a separate worker login from an earlier install, which warns rather than fails); unset a `CODEX_HOME` inside the runtime root; `cli_auth_credentials_store = "file"` when Codex keeps the login in the keyring |
 | `runtime:codex:home:<worker>` | each worker home and its link to the login | `codex login`; the `CODEX_HOME=<home>` form only for a home that keeps its own file |
-| `runtime:codex:login:<lineage>` | a login that expired and refresh could not recover (`expired`, `revoked`, or `reused` by another process) | the same `codex login` |
+| `runtime:codex:login:<lineage>` | a login Codex explicitly requires you to renew after a refresh failure | the same `codex login` |
 | `monitor` | heartbeat present, fresh, and its pid alive | `agent-comms service install`; the detail names the terminal command as the alternative |
 | `mcp:<architect>:<client>` | the seat each client records, and for Codex what it resolves | the `bind-seat` line printed; trust the project in Codex |
 | `admin_token` | `admin-token` present, mode 600 | see Operator credential |
@@ -530,6 +530,33 @@ agent-comms refresh-codex-auth
 `codex-auth-targets` groups Codex actors by login lineage without printing
 any path or secret. `refresh-codex-auth` runs the same pass the monitor
 would and exits nonzero when a refresh failed.
+
+## When a worker needs interactive sign-in
+
+The monitor checks registered runtimes on its first pass (including `--once`)
+and every five minutes while running. A confirmed sign-in requirement sends
+one blocker message requiring acknowledgement to the monitor's
+`--human-actor-id`, or to the configured operator when that option is omitted.
+The direct Codex refresh command uses the configured operator. Acknowledging
+the message or restarting the monitor leaves the incident open. A confirmed
+recovery lets a later failure send a new message. Run `agent-comms doctor` on
+the affected ledger for the login command for that worker.
+
+Codex 0.171.0 includes four explicit refresh diagnostics that ask you to log
+out and sign in again. Three identify an expired, revoked or reused refresh
+token. The fourth gives the same instruction without a specific cause. An
+unrecognised refresh failure remains retryable and keeps its existing throttled
+refresh-failure message. Only a confirmed sign-in incident asks the operator to
+log in. The check binds a terminal
+diagnosis to the login file that failed.
+
+With an empty login on macOS arm64, Claude 2.1.330 returned exit 1 and
+`loggedIn: false` from `claude auth status`. Its headless worker exited 1
+with `authentication_failed` and asked for `/login`. The monitor uses the
+local status check in the worker environment. A worker with an unrecognised
+custom login environment gets a warning in doctor. A malformed result or failed probe leaves the incident
+alone. A positive local status confirms a configured login. A server can
+still reject the credential when the worker runs.
 
 ## Worker shells and your startup files
 

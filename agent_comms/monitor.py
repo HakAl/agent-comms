@@ -5,6 +5,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +17,9 @@ from typing import Callable, TextIO
 
 from .adapters.registry import adapter_for
 from . import __version__
-from . import paths
+from . import paths, runtimes
+from .actors import OPERATOR_ACTOR_ENV
+from .runtime_pins import PlatformNotCertified, pin_for
 from .store import Store
 from .worker_usage import PARSER_VERSION, parse_worker_usage
 
@@ -26,6 +29,7 @@ LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUP_COUNT = 3
 MONITOR_VERSION = __version__
 WATCHDOG_FALLBACK_MESSAGE_ID = "monitor-watchdog-fallback"
+LOGIN_CHECK_INTERVAL_SECONDS = 300
 WORKER_USAGE_BATCH = 25
 WORKER_USAGE_AGE_OUT = timedelta(hours=24)
 REFRESH_COMMAND = "refresh-codex-auth"
@@ -33,7 +37,7 @@ REFRESH_COMMAND = "refresh-codex-auth"
 _refresh_process: subprocess.Popen | None = None
 
 
-def _default_kick_runner(argv: list[str]):
+def _default_kick_runner(argv: list[str], *, human_actor_id: str | None = None):
     """Start one detached refresh pass unless the previous one is still running.
 
     The pass runs as its own process-group leader so its containment sweep
@@ -49,6 +53,7 @@ def _default_kick_runner(argv: list[str]):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
+        env=None if human_actor_id is None else {**os.environ, OPERATOR_ACTOR_ENV: human_actor_id},
     )
     return SimpleNamespace(returncode=0, stderr="")
 
@@ -290,6 +295,32 @@ def _watchdog_fallback(
     return 2
 
 
+def check_runtime_logins(db_path: Path, human_actor_id: str | None, *, is_default_db_open=False) -> list[dict]:
+    from .doctor import read_ledger
+
+    store = Store(db_path, is_default_db_open=is_default_db_open)
+    store.init()
+    started = time.time_ns()
+    snapshot = read_ledger(db_path, logins_only=True)
+    actions = []
+    for runtime in runtimes.registered():
+        workers = snapshot.workers(runtime.name)
+        if not workers or not runtime.pinned:
+            continue
+        try:
+            pin = pin_for(runtime.name)
+            observations = runtime.login_check(pin, workers, snapshot.dead_credentials,
+                                               run=subprocess.run, which=shutil.which)
+            for observation in observations:
+                if store._mailbox.observe_login(runtime.name, observation, started, human_actor_id):
+                    actions.append({"status": "interactive_sign_in_required", "runtime": runtime.name})
+        except PlatformNotCertified:
+            continue
+        except Exception as exc:
+            actions.append({"status": "login_check_failed", "runtime": runtime.name, "error": type(exc).__name__})
+    return actions
+
+
 def run_monitor_loop(
     db_path: Path,
     *,
@@ -304,14 +335,22 @@ def run_monitor_loop(
     reconcile: Callable[[Path, str | None], list[dict]] = reconcile_once,
     enrich: Callable[[Path], dict[str, object]] = enrich_worker_usage,
     kick_runner=_default_kick_runner,
+    login_check: Callable[[Path, str | None], list[dict]] | None = None,
 ) -> int:
     passes = 0
+    next_login_check = 0.0
     while True:
         actions = reconcile(db_path, human_actor_id)
         actions.extend(kick_stale_codex_lineages(actions, db_path=db_path, kick_runner=kick_runner))
         passes += 1
         if heartbeat is not None:
             heartbeat(db_path, interval)
+        if login_check is not None and time.monotonic() >= next_login_check:
+            try:
+                actions.extend(login_check(db_path, human_actor_id))
+            except Exception as exc:
+                actions.append({"status": "login_check_failed", "error": type(exc).__name__})
+            next_login_check = time.monotonic() + LOGIN_CHECK_INTERVAL_SECONDS
         try:
             usage_counts = enrich(db_path)
         except Exception:
@@ -408,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
             once=args.once,
             max_passes=args.max_passes,
             logger=logger,
+            login_check=lambda path, human: check_runtime_logins(path, human, is_default_db_open=not db_explicit),
+            kick_runner=lambda argv: _default_kick_runner(argv, human_actor_id=args.human_actor_id),
             heartbeat=lambda path, interval: upsert_heartbeat(
                 path,
                 interval=interval,

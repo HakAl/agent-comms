@@ -98,8 +98,9 @@ class MonitorCliTest(unittest.TestCase):
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertIn("already running", second.stderr)
             running.poll.return_value = 0
-            monitor._default_kick_runner(["refresh"])
+            monitor._default_kick_runner(["refresh"], human_actor_id=HUMAN_ID)
             self.assertEqual(popen.call_count, 2)
+            self.assertEqual(popen.call_args.kwargs["env"]["AGENT_COMMS_OPERATOR_ACTOR"], HUMAN_ID)
 
     def test_kick_exception_is_an_action_and_never_raises(self) -> None:
         result = kick_stale_codex_lineages(
