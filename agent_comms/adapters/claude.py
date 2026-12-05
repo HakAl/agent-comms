@@ -36,7 +36,7 @@ class ClaudeSpawnRowNotPinnedError(RuntimeError):
 
 
 class ClaudeSpawnArgsStaleError(RuntimeError):
-    """A Claude actor spawn row asks for stream-json output without --verbose."""
+    """Stored arguments conflict with the required Claude worker launch options."""
 
 
 class ClaudeShellStartupUnpinned(RuntimeError):

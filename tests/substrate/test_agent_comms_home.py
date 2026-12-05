@@ -550,7 +550,11 @@ class UpgradeCompatibilityTest(unittest.TestCase):
     def test_a_server_loaded_before_the_claude_launch_checks_must_reconnect(self) -> None:
         from agent_comms import code_identity
 
-        for version, change in ((32, "before-shell-startup-pins"), (33, "before-exact-custody-path")):
+        for version, change in (
+            (32, "before-shell-startup-pins"),
+            (33, "before-exact-custody-path"),
+            (34, "before-worker-config-isolation"),
+        ):
             loaded_surface = {"agent_comms/adapters/claude.py": change}
             with (
                 self.subTest(version=version),

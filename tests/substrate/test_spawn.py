@@ -549,6 +549,21 @@ class RenderSpawnTest(unittest.TestCase):
                 else:
                     self.assertNotIn("--append-system-prompt-file", cmd)
 
+    def test_claude_can_read_instructions_below_search_only_directory(self) -> None:
+        ancestor = self.tmp / "traverse-only"
+        project = ancestor / "project"
+        project.mkdir(parents=True)
+        (project / "AGENTS.md").write_bytes(b"project instructions")
+        ancestor.chmod(0o111)
+        try:
+            if os.access(ancestor, os.R_OK):
+                self.skipTest("host permits reading directory entries despite search-only permissions")
+            snapshot = self.tmp / "snapshot"
+            claude_startup.snapshot_instructions(project.resolve(), snapshot)
+            self.assertEqual(snapshot.read_bytes(), b"project instructions")
+        finally:
+            ancestor.chmod(0o700)
+
     def test_claude_refuses_unsafe_instruction_files_and_cleans_up(self) -> None:
         root = Path(self.actors["alpha-claude-worker"]["project_root"])
         outside = self.tmp / "personal.md"

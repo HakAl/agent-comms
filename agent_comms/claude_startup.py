@@ -85,7 +85,9 @@ def snapshot_instructions(project: Path, destination: Path) -> Path | None:
     """
     if not project.is_absolute() or ".." in project.parts:
         raise ValueError("Claude worker project root must be a canonical absolute path")
-    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Traverse known names without requesting permission to list the directory.
+    search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    dir_flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
         parent = os.open(project.anchor, dir_flags)
         opened.callback(os.close, parent)
