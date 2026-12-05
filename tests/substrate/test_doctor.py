@@ -641,6 +641,25 @@ class CodexCheckTest(_Scratch):
             self._write_auth(operator, age_days=age_days)
         return operator
 
+    def test_shared_login_needs_valid_fresh_metadata_to_rearm_notice(self) -> None:
+        from agent_comms.runtimes.codex import RUNTIME
+        from tests.substrate.test_codex_auth_refresh import jwt
+
+        operator = self._share(logged_in=False)
+        home = self.root / "worker"
+        self._provision(home, "worker", shared=True)
+        workers = [self._worker("worker", home)]
+        def states():
+            return [item.state for item in RUNTIME.login_check(self.pin, workers, [], run=None, which=None)]
+        self.assertEqual(states(), ["needs_sign_in"])
+        operator.parent.mkdir(exist_ok=True)
+        token = jwt(int(datetime.now(timezone.utc).timestamp()) + 3600)
+        for invalid in ("malformed", "2026-12-05T12:00:00"):
+            operator.write_text(json.dumps({"access_token": token, "last_refresh": invalid}))
+            self.assertEqual(states(), [])
+        operator.write_text(json.dumps({"access_token": token}))
+        self.assertEqual(states(), ["healthy"])
+
     def test_uncertified_pin_skips(self) -> None:
         self.assertEqual(doctor.check_codex(None, [], [])[0]["status"], doctor.SKIP)
 

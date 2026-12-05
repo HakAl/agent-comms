@@ -150,11 +150,16 @@ class RefreshTest(unittest.TestCase):
             conn.execute("update codex_refresh_claims set last_page_at=null")
         self.run_refresh(failure)
         self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
-        self.auth.write_text('{"unverified":true}')
-        self.assertEqual(monitor.check_runtime_logins(self.store.db_path, HUMAN), [])
-        self._due_auth()
-        self.run_refresh(failure)
-        self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
+        future = int(datetime.now(timezone.utc).timestamp()) + 3600
+        for document in ({"unverified": True},
+                         {"access_token": jwt(future), "last_refresh": "malformed"},
+                         {"access_token": jwt(future), "last_refresh": "2026-12-05T12:00:00"}):
+            with self.subTest(document=document):
+                self.auth.write_text(json.dumps(document))
+                self.assertEqual(monitor.check_runtime_logins(self.store.db_path, HUMAN), [])
+                self._due_auth()
+                self.run_refresh(failure)
+                self.assertEqual(len(self.store.list_inbox(HUMAN)), 1)
         self.auth.write_text(json.dumps({"access_token": jwt(int(NOW.timestamp()) + 3600)}))
         self.assertEqual(self.run_refresh()["outcome"], "not_due")
         self._due_auth()
@@ -197,8 +202,12 @@ class RefreshTest(unittest.TestCase):
                     ],
                     [None] * 3,
                 )
-                page.assert_not_called()
-                self.assertEqual(self.store.list_inbox(HUMAN), [])
+                self.assertEqual(
+                    page.call_args.args[3],
+                    "lineage_ordinal=0\noutcome=exec_failed\nactor_count=1\nremaining_seconds=0",
+                )
+                self.assertNotIn("login", page.call_args.args[3])
+                self.assertIn("exec_failed", page.call_args.args[2])
 
     def test_reused_refresh_token_is_a_dead_login(self):
         # Codex 0.164.0: the refresh token was exchanged by another process

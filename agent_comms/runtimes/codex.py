@@ -239,11 +239,11 @@ def dead_login_observation(lineage: str, reason: str, since: str, digest: str | 
     row = check(check_id, FAIL, f"interactive sign-in required (refresh failed: {reason} since {since}); lineage {lineage}", fix)
     if not digest:
         return LoginObservation(check(check_id, WARN, "old refresh diagnosis has no credential digest to verify"))
-    from ..codex_auth_refresh import codex_auth_snapshot
+    from ..codex_auth_refresh import refresh_metadata
 
-    current = codex_auth_snapshot(Path(lineage), now=datetime.now(timezone.utc))
-    if current["read_status"] != "ok" or current["auth_digest"] != digest:
-        if (current["ttl_seconds"] or 0) > 0:
+    due, (expires, _), current_digest = refresh_metadata(Path(lineage), datetime.now(timezone.utc))
+    if due is None or current_digest != digest:
+        if due is False and expires is not None:
             return LoginObservation(check(check_id, OK, "the rejected credential has been replaced with a fresh login"), "healthy", lineage)
         return LoginObservation(check(check_id, WARN, "could not verify the credential that failed refresh"))
     remedy = "codex login" if fix == "codex login" else "Run agent-comms doctor for this worker's login command."
@@ -312,12 +312,13 @@ class CodexRuntime:
         if shared.state == "needs_sign_in" and shared.scope in scopes:
             observations.append(shared)
         elif shared.row["status"] == OK:
-            from ..codex_auth_refresh import access_token_remaining_seconds
+            from ..codex_auth_refresh import refresh_metadata
 
             path = paths.operator_codex_auth()
             scope = os.path.realpath(path)
             if scope in scopes and not any(item.scope == scope for item in observations):
-                if (access_token_remaining_seconds(path) or 0) > 0:
+                due, (expires, _), _digest = refresh_metadata(path, datetime.now(timezone.utc))
+                if due is False and expires is not None:
                     observations.append(LoginObservation(shared.row, "healthy", scope))
         return observations
 

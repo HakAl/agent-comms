@@ -246,11 +246,11 @@ def _jwt_exp_is_nonnumeric(token: str) -> bool:
 
 
 def _metadata(auth_path: Path, now: datetime, *, sleep=time.sleep) -> tuple[bool | None, tuple[int | None, str | None]]:
-    due, metadata, _digest = _metadata_and_digest(auth_path, now, sleep=sleep)
+    due, metadata, _digest = refresh_metadata(auth_path, now, sleep=sleep)
     return due, metadata
 
 
-def _metadata_and_digest(auth_path: Path, now: datetime, *, sleep=time.sleep) -> tuple[bool | None, tuple[int | None, str | None], str | None]:
+def refresh_metadata(auth_path: Path, now: datetime, *, sleep=time.sleep) -> tuple[bool | None, tuple[int | None, str | None], str | None]:
     """One bounded read: the due verdict, the metadata, and the digest of the
     very bytes that verdict describes (None when nothing could be read)."""
     status, raw, data = read_auth_document(auth_path, sleep=sleep)
@@ -460,7 +460,8 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             if after_due is False or _advanced(before, after):
                 with store._db.connection() as conn:
                     _clear_dead(conn, lineage_key)
-                    _login_recovered(conn, lineage_key, observed_ns)
+                    if after_due is False and after[0] is not None:
+                        _login_recovered(conn, lineage_key, observed_ns)
                 return {"outcome": "refreshed_by_other", "ok": True}
             latest = after
         binary = refresh_binary()
@@ -480,11 +481,12 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             # login still unchanged is the dead one, and the digest recorded
             # as dead is of those same bytes, never of a later save.
             observed_ns = time.time_ns()
-            post_due, post, post_digest = _metadata_and_digest(auth_path, now, sleep=sleep)
+            post_due, post, post_digest = refresh_metadata(auth_path, now, sleep=sleep)
             if not containment_failed and (post_due is False or _advanced(latest, post)):
                 with store._db.connection() as conn:
                     _clear_dead(conn, lineage_key)
-                    _login_recovered(conn, lineage_key, observed_ns)
+                    if post_due is False and post[0] is not None:
+                        _login_recovered(conn, lineage_key, observed_ns)
                 return {"outcome": "refreshed_by_other", "ok": True}
             release_lease = not containment_failed
             dead_reason = classify_refresh_failure(
@@ -509,9 +511,11 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
                     store._mailbox.observe_login("codex", observation, observed_ns)
                 except Exception as exc:
                     raise PageFailed("page_failed") from exc
-            if containment_failed:
+            else:
+                # Keep the existing operational signal for a failed execution.
+                # Only a confirmed terminal diagnosis asks the operator to log in.
                 _page(store, lineage_ordinal, "exec_failed", actor_count, lineage_key, now,
-                      containment_failed=True, **urgency)
+                      containment_failed=containment_failed, **urgency)
             result = {
                 "outcome": "exec_failed",
                 "ok": False,
@@ -527,7 +531,8 @@ def refresh_if_due(store, *, lineage_key: str, codex_home: str, actor_count: int
             return {"outcome": "verify_failed", "ok": False}
         with store._db.connection() as conn:
             _clear_dead(conn, lineage_key)
-            _login_recovered(conn, lineage_key, observed_ns)
+            if after_due is False and after[0] is not None:
+                _login_recovered(conn, lineage_key, observed_ns)
         return {"outcome": "refreshed", "ok": True}
     finally:
         if release_lease:

@@ -545,7 +545,9 @@ the affected ledger for the login command for that worker.
 Codex 0.171.0 includes four explicit refresh diagnostics that ask you to log
 out and sign in again. Three identify an expired, revoked or reused refresh
 token. The fourth gives the same instruction without a specific cause. An
-unrecognised refresh failure remains retryable. The check binds a terminal
+unrecognised refresh failure remains retryable and keeps its existing throttled
+refresh-failure message. Only a confirmed sign-in incident asks the operator to
+log in. The check binds a terminal
 diagnosis to the login file that failed.
 
 With an empty login on macOS arm64, Claude 2.1.330 returned exit 1 and
