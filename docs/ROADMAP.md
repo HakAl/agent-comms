@@ -79,11 +79,9 @@ on every change by the `claude-seat` job of
 Claude Code at the pinned version, the runbook's worktree topology, and
 `doctor` clean on that seat (`make claude-seat` runs the same check
 locally). The 0.2.0 wheel predates the fix; the next release carries it.
-The two other defects the walkthrough found (the lockfile on a machine whose
-only Python is 3.15, the shared Codex login directory that `setup` did not
-create) were worked around in the walkthrough and are open bugs, not
-blockers. The second is gone: workers now share the operator's own Codex
-login, so there is no agent-comms-specific login to create.
+The walkthrough also worked around two defects. The updated lockfile now
+installs on an Apple silicon Mac with Python 3.15. Codex workers now share
+the operator's own login, so setup needs no separate login directory.
 
 ### Milestone 2: Linux
 
