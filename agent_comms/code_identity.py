@@ -19,7 +19,7 @@ CONTRACT_VERSION: int = 38
 # a CONTRACT_GOVERNING file refreshes CONTRACT_SURFACE_DIGEST (the canonical
 # contract_surface_digest() over that surface) and keeps the version.
 CONTRACT_SURFACE_DIGEST = (
-    "a60f0ebe8e95ed26d2199916fda8f8dafd679181e1f51f697987e071149ffebe"
+    "755fd62544917672b079d4a18b775dc8dd87ad9fa189bd5cd79a016e29e1c408"
 )
 
 

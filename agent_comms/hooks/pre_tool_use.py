@@ -114,7 +114,8 @@ _RUNTIME_DENIAL = "runtime control command is forbidden for a worker"
 _SERVICE_ACTIONS = {"install", "start", "stop", "uninstall"}
 _WRAPPER_OPERANDS = {
     "command": (),
-    "env": ("-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"),
+    "env": ("-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string",
+            "-a", "--argv0", "--env0-from", "--quoting-style"),
     "exec": ("-a",),
     "nohup": (),
     "sudo": ("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
@@ -123,6 +124,12 @@ _WRAPPER_OPERANDS = {
     "xargs": ("-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n",
               "--max-args", "-P", "--max-procs", "-s", "--max-chars"),
 }
+# GNU env accepts an unambiguous long-option prefix. Options with optional
+# values only consume an attached value, so they belong outside the operand table.
+_ENV_LONG_OPTIONS = tuple(opt for opt in _WRAPPER_OPERANDS["env"] if opt.startswith("--")) + (
+    "--ignore-environment", "--null", "--default-signal", "--ignore-signal", "--block-signal",
+    "--list-signal-handling", "--debug", "--help", "--version",
+)
 _UV_OPERANDS = (
     "--project", "--directory", "--extra", "--group", "--only-group", "--no-group", "--with", "-w",
     "--with-editable", "--with-requirements", "--package", "--python", "-p", "--env-file",
@@ -206,8 +213,9 @@ def _options(words: list[str], index: int, takes_value: tuple[str, ...], *,
         index += 1
         if option.startswith("--"):
             name, equals, _ = option.partition("=")
-            if abbreviate:
-                matches = [full for full in abbreviate if full.startswith(name)]
+            long_options = _ENV_LONG_OPTIONS if env else abbreviate
+            if long_options and name not in long_options:
+                matches = [full for full in long_options if full.startswith(name)]
                 if len(matches) == 1:
                     name = matches[0]
             flags.add(name)
@@ -218,6 +226,10 @@ def _options(words: list[str], index: int, takes_value: tuple[str, ...], *,
                 flag = option[0] + char
                 flags.add(flag)
                 if flag in takes_value:
+                    if shell:
+                        # Bash -o/-O consume the next word even mid-cluster.
+                        index += 1
+                        continue
                     # The rest of the short cluster is the operand, if present.
                     if pos == len(option) - 1:
                         index += 1

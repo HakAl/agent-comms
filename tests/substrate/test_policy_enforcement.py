@@ -169,6 +169,7 @@ class PolicyEnforcementTest(unittest.TestCase):
             "exec -ca alias sample-tool", "xargs -0n 2 sample-tool", "sudo -Hu tester sample-tool",
             "uv run --cache-dir cache sample-tool", "bash -c -- 'sample-tool'",
             "bash +o errexit -c -e 'sample-tool'", "bash -eo errexit -c 'sample-tool'",
+            "bash -oc errexit 'sample-tool'", "env --uns TAG sample-tool",
             r"$'sample\x2dtool'",
             ">log sample-tool", "command >log sample-tool", "sample-tool; echo 'unfinished",
         )
@@ -177,6 +178,7 @@ class PolicyEnforcementTest(unittest.TestCase):
             "env -u sample-tool printf ok", "exec -a sample-tool printf ok", "xargs -I sample-tool printf ok",
             "uv run --with sample-tool printf ok", "printf ok > sample-tool",
             "uv run --cache-dir sample-tool printf ok", "env -iu sample-tool printf ok",
+            "env --chd sample-tool printf ok", "bash -oc errexit 'printf sample-tool'",
             r"printf '%s' $'sample\x2dtool'",
             "cat <<'END'\n$(sample-tool)\nEND", "printf '%s' '$(sample-tool)'",
             "printf ok # sample-tool", 'git commit -m"a; sample-tool"', "sh example.sh -c sample-tool",
@@ -207,7 +209,8 @@ class PolicyEnforcementTest(unittest.TestCase):
                     self.assertIsNone(pre_tool_use.runtime_control_problem(command))
 
     def test_worker_shell_analysis_errors_are_denials(self) -> None:
-        for command in ("true &&", 'sh -c "$program"', "env -S 'printf ok'", "env -iS 'printf ok'"):
+        for command in ("true &&", 'sh -c "$program"', "env -S 'printf ok'", "env -iS 'printf ok'",
+                        "env --split 'printf ok'"):
             with self.subTest(command=command):
                 self.assertIsNotNone(pre_tool_use.runtime_control_problem(command))
         nested = "sh -c " + shlex.quote("sh -c true")
