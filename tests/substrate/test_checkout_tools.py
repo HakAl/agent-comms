@@ -96,6 +96,7 @@ class CheckoutToolTest(unittest.TestCase):
         uv.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, sys\nfrom pathlib import Path\n"
+            "if 'UV_WORKING_DIR' in os.environ: os.chdir(os.environ['UV_WORKING_DIR'])\n"
             "Path('uv-call.json').write_text(json.dumps([sys.argv[1:], os.environ.get('UV_PROJECT_ENVIRONMENT'), "
             "os.environ.get('VIRTUAL_ENV')]))\n"
             f"python = {str(prepared / 'bin/python')!r}\n"
@@ -103,7 +104,9 @@ class CheckoutToolTest(unittest.TestCase):
         )
         uv.chmod(0o755)
         self.env["PATH"] = os.pathsep.join((str(self.base), str(self.foreign_python.parent)))
-        reply = self.invoke(self.foreign_python, self.checkout / "scripts/certify.py", "--help")
+        self.env["UV_WORKING_DIR"] = str(self.base)
+        relative_script = os.path.relpath(self.checkout / "scripts/certify.py", self.caller)
+        reply = self.invoke(self.foreign_python, relative_script, "--help")
         self.assertEqual(reply.returncode, 0, reply.stderr)
         args, project_env, active_env = json.loads((self.caller / "uv-call.json").read_text())
         self.assertEqual(args[:7], ["run", "--project", str(self.checkout), "--frozen", "--extra", "test", "python"])

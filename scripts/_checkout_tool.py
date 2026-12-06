@@ -35,7 +35,7 @@ def main() -> int:
     if uv is None:
         raise SystemExit(f"Cannot find the checkout environment at {python}. Run uv sync --extra test in {root}.")
     env = os.environ.copy()
-    for name in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
+    for name in ("UV_PROJECT_ENVIRONMENT", "UV_WORKING_DIR", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
         env.pop(name, None)
     os.execve(uv, [uv, "run", "--project", str(root), "--frozen", "--extra", "test", "python", *args], env)
 
