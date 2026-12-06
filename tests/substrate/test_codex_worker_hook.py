@@ -72,6 +72,10 @@ class CodexHookModeTest(unittest.TestCase):
             with self.subTest(tool_name=tool_name):
                 self.assert_denied(self.run_hook(self.call(tool_name, {})), "forbids dispatch authority")
 
+    def test_runtime_controls_use_the_codex_hook_protocol(self) -> None:
+        self.assert_denied(self.run_hook(self.call("Bash", {"command": "systemctl --version"})), "runtime control")
+        self.assert_allowed(self.run_hook(self.call("Bash", {"command": "printf '%s' systemctl"})))
+
     def test_network_writes_are_denied(self) -> None:
         self.assert_denied(self.run_hook(self.call("Bash", {"command": "git push origin main"})), "network")
 

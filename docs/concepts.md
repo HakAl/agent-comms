@@ -99,7 +99,17 @@ dispatch ledger with an idempotency key, a **policy** and a time limit.
   `send_message` is reply-only. A pre-tool-use hook adds tripwires: it
   denies the runtime's file tools (Claude's Read, Edit and Write, Codex's
   `apply_patch`) a path outside the project root, and denies shell commands
-  that match a fixed list of network and external-write patterns. It does
+  that match a fixed list of network and external-write patterns.
+  For worker shell calls it parses Bash syntax to find command positions,
+  including pipelines, groups and command substitutions. It denies
+  `launchctl`, `systemctl`, `supervisorctl` and the install, start, stop and
+  uninstall actions of `agent-comms service`. The hook also reserves
+  `agent-comms converge` for deployments that provide it. Workers can still check
+  `agent-comms service status` or search project files for those names.
+  The hook follows literal invocations through common shell wrappers and
+  inspects literal shell `-c` programs. It denies unparseable syntax, dynamic
+  shell `-c` programs and `env` split-string mode. Scripts and dynamically
+  resolved executables remain subject to the runtime sandbox. The hook does
   not see every read (a `cat` in the shell, or a search tool, is not a file
   tool), so containment is the runtime's own sandbox and the stripped
   environment the worker starts with, which keep credentials and the network
