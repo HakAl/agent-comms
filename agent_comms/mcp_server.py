@@ -10,7 +10,7 @@ from typing import Any
 from .adapters.registry import adapter_for
 from . import paths
 from .policies import active_policy_from_env
-from .schema import ValidationError
+from .schema import ListMode, ValidationError
 from .store import Store, WORKER_DISPATCH_POLICY
 
 try:
@@ -67,15 +67,25 @@ def create_server(db_path: str | None = None, actor_id: str | None = None, *, db
 
     if tool_allowed("list_actors"):
         @mcp.tool()
-        def list_actors() -> list[dict]:
-            """List known actor identities."""
-            return store.list_actors()
+        def list_actors(mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+            """List actors. Index returns id, kind, display_name, team and role.
+
+            Full (default) returns complete records. Only detail takes target_actor_id,
+            a required exact actor ID, and returns a list of zero or one full record.
+            """
+            return store.list_actors(mode=mode, target_actor_id=target_actor_id)
 
     if tool_allowed("list_status"):
         @mcp.tool()
-        def list_status() -> list[dict]:
-            """List the latest status posted by each actor."""
-            return store.list_status()
+        def list_status(mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+            """List current status posts. Index returns a 160-character preview per reporting agent.
+
+            Full (default) returns complete records, including ties at the latest timestamp.
+            Only detail takes target_actor_id, a required exact agent ID, and returns a list
+            with its latest full post, or an empty list. Index and detail use the last post
+            inserted when timestamps tie.
+            """
+            return store.list_status(mode=mode, target_actor_id=target_actor_id)
 
     if tool_allowed("send_message"):
         @mcp.tool()

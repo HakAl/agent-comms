@@ -81,7 +81,7 @@ def copy_identity_fixture(root: Path) -> None:
         target = root / relpath
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    for relpath in ("agent_comms/status.py",):
+    for relpath in ("agent_comms/doctor.py",):
         source = code_identity.SURFACE_ROOT / relpath
         target = root / relpath
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -492,11 +492,11 @@ class CodeIdentityTest(unittest.TestCase):
                 original = code_identity.current_code_identity()
                 self.assertIsNotNone(original)
 
-                (root / "agent_comms" / "status.py").write_text("EXCLUDED_STATUS_CHANGE = True\n")
+                (root / "agent_comms" / "doctor.py").write_text("EXCLUDED_DOCTOR_CHANGE = True\n")
                 self.assertEqual(code_identity.current_code_identity(), original)
 
-                mailbox = root / "agent_comms" / "mailbox.py"
-                mailbox.write_bytes(mailbox.read_bytes() + b"\n# included digest change\n")
+                status = root / "agent_comms" / "status.py"
+                status.write_bytes(status.read_bytes() + b"\n# included digest change\n")
                 self.assertNotEqual(code_identity.current_code_identity(), original)
 
     def test_T10_every_agent_comms_py_file_is_classified(self) -> None:

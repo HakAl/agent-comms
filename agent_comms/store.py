@@ -18,6 +18,7 @@ from .dispatch_ledger import (
 )
 from .handoff import HandoffBoard
 from .mailbox import Mailbox
+from .schema import ListMode
 from .status import StatusBoard
 
 
@@ -130,8 +131,8 @@ class Store:
     def list_agents(self) -> list[dict]:
         return self._actors.list_agents()
 
-    def list_actors(self) -> list[dict]:
-        return self._actors.list_actors()
+    def list_actors(self, *, mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+        return self._actors.list_actors(mode=mode, target_actor_id=target_actor_id)
 
     def update_actor_spawn(self, actor_id: str, spawn: dict) -> bool:
         """Update only a registered actor's spawn block."""
@@ -341,8 +342,8 @@ class Store:
             thread_ref,
         )
 
-    def list_status(self) -> list[dict]:
-        return self._status.list_status()
+    def list_status(self, *, mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+        return self._status.list_status(mode=mode, target_actor_id=target_actor_id)
 
     def post_handoff(
         self,

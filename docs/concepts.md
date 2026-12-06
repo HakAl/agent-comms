@@ -202,6 +202,18 @@ What an architect seat sees. A worker sees the subset its policy allows.
 | `cancel_dispatch` | Terminate one of this actor's in-flight dispatches |
 | `close_dispatch` | A worker reports its result and delta |
 
+Use `list_actors(mode="index")` to scan actor IDs, kinds, display names,
+teams and roles. Use `list_status(mode="index")` to scan the latest post per
+reporting agent. Each entry contains `id`, `agent_id`, `created_at` and
+`summary_preview`, the first 160 characters of the summary.
+
+To read one full record, pass `mode="detail"` and the exact `target_actor_id`
+to either tool. For example, `list_status(mode="detail", target_actor_id="team-a-architect")`
+returns a list containing that agent's latest post. A missing record gives
+an empty list. If multiple posts share the latest timestamp, index and detail
+choose the last one inserted. Calling either tool without arguments, or with
+`mode="full"`, returns the original full list, including tied status posts.
+
 ## The review and landing cycle
 
 The third layer of the [roadmap](ROADMAP.md) is how this repository lands
