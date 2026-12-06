@@ -62,6 +62,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
+if __name__ == "__main__":
+    runner = Path(__file__).resolve().with_name("_checkout_tool.py")
+    os.execv(sys.executable, [sys.executable, "-I", str(runner), *sys.argv])
+
+from agent_comms import custody, paths  # noqa: E402
+from agent_comms.runtime_pins import custody_binary_sha256  # noqa: E402
+from agent_comms.schema import ValidationError  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PINS_RELPATH = "agent_comms/runtime_pins.json"
 IDENTITY_RELPATH = "agent_comms/code_identity.py"
@@ -117,18 +125,8 @@ class Outcome:
     drift: list[dict] = field(default_factory=list)
 
 
-def _agent_comms():
-    """Import the package from this checkout (the script runs from scripts/)."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    from agent_comms import custody
-
-    return custody
-
-
 def installed_bundle(bundle: Path | None) -> tuple[Path, str]:
     """The native Codex bundle to certify and its version."""
-    custody = _agent_comms()
     try:
         located = Path(os.path.realpath(bundle)) if bundle is not None else custody.locate_native_bundle()
         return located, custody.bundle_version(located)
@@ -138,7 +136,6 @@ def installed_bundle(bundle: Path | None) -> tuple[Path, str]:
 
 def prepare_cert_custody(repo: Path, bundle: Path, version: str) -> tuple[Path, str]:
     """Copy ``bundle`` into a fresh cert custody directory; return it and the digest."""
-    custody = _agent_comms()
     versions = repo / CERT_CUSTODY_RELPATH
     shutil.rmtree(versions, ignore_errors=True)
     print(f"certify: copying {bundle} into {versions}", file=sys.stderr, flush=True)
@@ -176,9 +173,6 @@ def installed_claude(binary: Path | None, *, probe: Path) -> tuple[Path, str]:
 
 def prepare_claude_cert_custody(repo: Path, binary: Path, version: str) -> tuple[Path, str]:
     """Copy the Claude binary into a fresh cert custody directory; return it and the digest."""
-    _agent_comms()
-    from agent_comms.runtime_pins import custody_binary_sha256
-
     versions = repo / CERT_CUSTODY_RELPATH
     shutil.rmtree(versions, ignore_errors=True)
     versions.mkdir(parents=True)
@@ -203,12 +197,8 @@ def default_cert_home(runtime: str, runtime_root: Path) -> Path:
 
 def install_runtime_root() -> Path:
     """This install's runtime root (``AGENT_COMMS_HOME``, else ``~/.agent-comms``)."""
-    _agent_comms()
-    from agent_comms.paths import runtime_root
-    from agent_comms.schema import ValidationError
-
     try:
-        return runtime_root()
+        return paths.runtime_root()
     except ValidationError as exc:
         raise Refused(str(exc)) from exc
 
@@ -733,7 +723,3 @@ def run(args: argparse.Namespace, repo: Path) -> int:
     sys.stdout.flush()
     subprocess.run(["git", "--no-pager", "diff", "--", PINS_RELPATH, IDENTITY_RELPATH], cwd=repo, check=False)
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

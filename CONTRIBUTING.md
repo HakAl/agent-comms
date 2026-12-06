@@ -29,6 +29,12 @@ also checks the frozen checkout install on macOS with CPython 3.15. To run
 the suite with a CI-tested interpreter on a machine that lacks one, use
 `uv sync --python 3.14 --extra test`. uv downloads that interpreter.
 
+`scripts/guarded-push` and `scripts/certify.py` use the editable package
+from the checkout containing the script. If the invoking Python belongs to
+another installation, they use the checkout's `.venv`. With no checkout
+environment, they ask uv to prepare one from the lockfile. Relative command
+arguments are resolved from the directory where you invoked the tool.
+
 Importing the `tests` package moves the process into a scratch home before
 any `agent_comms` module loads. It points `HOME` and
 `AGENT_COMMS_SUPERVISOR_ROOT` at fresh temporary directories, drops every

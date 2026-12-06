@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+if __name__ == "__main__":
+    runner = Path(__file__).resolve().with_name("_checkout_tool.py")
+    os.execv(sys.executable, [sys.executable, "-I", str(runner), *sys.argv])
 
 from agent_comms import paths, push_approval  # noqa: E402
 from agent_comms.review import ReviewError, run_git  # noqa: E402
@@ -82,7 +83,3 @@ def main(argv: list[str] | None = None) -> int:
     except ReviewError as exc:
         print(f"guarded-push: refused: {exc}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
