@@ -527,14 +527,12 @@ class CodeIdentityTest(unittest.TestCase):
             if first_line.startswith(b"#!") and b"python" in first_line:
                 scripts.append(path.relative_to(repo_root).as_posix())
 
-        self.assertIn("scripts/guarded-push", scripts)
         unclassified = [
             relpath
             for relpath in scripts
             if not code_identity.is_included_surface(relpath) and not code_identity.exclusion_reason(relpath)
         ]
         self.assertEqual(unclassified, [])
-        self.assertFalse(code_identity.is_included_surface("scripts/guarded-push"))
 
     def test_T11_require_fresh_module_names_changed_included_file_and_noops_when_equal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

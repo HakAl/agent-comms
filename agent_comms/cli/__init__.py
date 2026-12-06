@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ._helpers import (
     ADMIN_CREDENTIAL_ERROR,
+    CommandStatus,
     DegradedState,
     bootstrap_store,
     expand_path_value,
@@ -64,6 +65,8 @@ def run(argv: list[str] | None = None) -> int:
             else None
         )
         result = module.handle(store, args)
+        if isinstance(result, CommandStatus):
+            return result.returncode
         if result is not None:
             print_json(result)
     except (ValidationError, SettlementPlanError) as exc:

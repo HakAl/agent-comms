@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -157,6 +158,53 @@ def verify_record(record: dict[str, Any], *, head: str, target_ref: str, repo_id
 
 def verify_record_path(record_path: Path, *, head: str, target_ref: str, repo_identity: str) -> None:
     verify_record(read_push_record(record_path), head=head, target_ref=target_ref, repo_identity=repo_identity)
+
+
+def current_ref(repo: Path) -> str:
+    branch = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if not branch:
+        raise ReviewError("detached HEAD refuses without explicit --ref")
+    return f"refs/heads/{branch}"
+
+
+def record_mtime(record: Path) -> float:
+    try:
+        return record.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def scan_records(*, head: str, target_ref: str, repo_identity: str) -> tuple[Path | None, str]:
+    root = PUSH_APPROVAL_ROOT or paths.push_approval_root()
+    candidates = sorted(root.glob("push_*.json"), key=record_mtime, reverse=True) if root.exists() else []
+    reasons: list[str] = []
+    for candidate in candidates:
+        try:
+            verify_record_path(candidate, head=head, target_ref=target_ref, repo_identity=repo_identity)
+        except ReviewError as exc:
+            reasons.append(f"{candidate.name}: {exc}")
+        else:
+            return candidate, f"{candidate.name}: matched"
+    capped = reasons[:20]
+    if len(reasons) > len(capped):
+        capped.append(f"... {len(reasons) - len(capped)} more candidates omitted")
+    summary = f"no matching push approval record among {len(candidates)} candidates"
+    if capped:
+        summary += ":\n" + "\n".join(capped)
+    return None, summary
+
+
+def guarded_push(repo: Path, remote: str, ref: str | None, record: Path | None) -> int:
+    target_ref = ref or current_ref(repo)
+    head = run_git(repo, "rev-parse", target_ref)
+    repo_identity = run_git(repo, "remote", "get-url", remote)
+    if record is not None:
+        verify_record_path(record, head=head, target_ref=target_ref, repo_identity=repo_identity)
+    else:
+        match, summary = scan_records(head=head, target_ref=target_ref, repo_identity=repo_identity)
+        if match is None:
+            raise ReviewError(summary)
+    return subprocess.run(["git", "-C", str(repo), "push", remote, target_ref], check=False).returncode
 
 
 def command_create(args: argparse.Namespace) -> None:

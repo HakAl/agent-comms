@@ -107,6 +107,12 @@ info "built $(basename "$wheel") from $sha ($source)"
 expected_pins="$root/expected-runtime-pins.json"
 cp "$root/src/agent_comms/runtime_pins.json" "$expected_pins" || fail "no runtime_pins.json in the export"
 
+# Keep the guarded-push test and its HOME isolation fixture to run against the wheel.
+push_test="$root/wheel-test"
+mkdir -p "$push_test/tests/substrate"
+cp "$root/src/tests/__init__.py" "$root/src/tests/isolation.py" "$push_test/tests/"
+cp "$root/src/tests/substrate/__init__.py" "$root/src/tests/substrate/test_push_approval.py" "$push_test/tests/substrate/"
+
 # 2. Delete the source tree; the install must not depend on it.
 rm -rf "$root/src"
 
@@ -149,6 +155,9 @@ work="$space/work dir"
 export PROJECT_A_ROOT="$work/project"
 mkdir -p "$PROJECT_A_ROOT"
 cd "$work"
+
+(cd "$push_test" && "$UV_TOOL_DIR/agent-comms/bin/python" -E -m unittest \
+  tests.substrate.test_push_approval.PushApprovalTest.test_installed_guarded_push) || fail "installed guarded push"
 
 # The native parser is imported only when the installed worker hook receives Bash.
 "$UV_TOOL_DIR/agent-comms/bin/python" -I - <<'PYHOOK' || fail "installed worker Bash hook decisions"

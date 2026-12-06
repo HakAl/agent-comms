@@ -37,14 +37,13 @@ that timed out or whose worker died does.
            dispatch lands in the DLQ
 ```
 
-This repository also lands its own changes through a review gate and a
-guarded push that verifies an approval signed with an SSH key. That is a
-workflow run from a clone, not part of the installed commands, and a
-dispatch does not depend on it:
+This repository reviews changes and signs push approvals from a clone.
+The installed `agent-comms guarded-push` command verifies the SSH signature
+before it pushes. Landing is optional for a dispatch.
 
 ```text
   reviewed commit --> approval signed with your SSH key
-                  --> scripts/guarded-push --> remote
+                  --> agent-comms guarded-push --> remote
 ```
 
 ## Try it without a login
@@ -108,12 +107,11 @@ explains each step and goes on to a real dispatch with Claude Code and Codex.
   specific to agent-comms, and a machine that already runs Claude Code and
   Codex needs none.
 - **Review and landing.** A review gate runner and a signed push approval
-  check (`scripts/guarded-push`), so a push made through it needs a human
-  approval signed with an SSH key. These run from a clone and are not among
-  the installed commands; a plain `git push` is not intercepted. Landing
-  needs two paths from the operator's shell:
-  `AGENT_COMMS_MAIN`, the clean main-branch checkout reviewed work merges
-  into, and `AGENT_COMMS_APPROVAL_SIGNERS_REPO`, the checkout whose history
+  check. Run the review and sign the approval from a clone, then use the
+  installed `agent-comms guarded-push` to verify it and push the approved
+  ref. A plain `git push` runs independently. Set `AGENT_COMMS_MAIN` to
+  the clean main-branch checkout that receives reviewed changes and
+  `AGENT_COMMS_APPROVAL_SIGNERS_REPO` to the checkout whose history
   carries `config/approval-signers` (see `config/approval-signers.example`).
 - **Gates.** `make gate` runs hygiene, lint, the isolated test suite, a
   fresh-clone preverify and an install smoke test of the wheel. `make hooks`
