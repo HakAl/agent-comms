@@ -165,12 +165,19 @@ class PolicyEnforcementTest(unittest.TestCase):
             "env -u HOME TAG=\"$var\" time -p sample-tool", "exec -a alias sample-tool",
             "sudo -u tester nohup sample-tool", "xargs -n 1 -- sample-tool",
             "uv --directory folder run --with example -- sample-tool", "bash -lc 'sample-tool'",
+            "env - sample-tool", "env -iu TAG sample-tool", "env -P bin sample-tool",
+            "exec -ca alias sample-tool", "xargs -0n 2 sample-tool", "sudo -Hu tester sample-tool",
+            "uv run --cache-dir cache sample-tool", "bash -c -- 'sample-tool'",
+            "bash +o errexit -c -e 'sample-tool'", "bash -eo errexit -c 'sample-tool'",
+            r"$'sample\x2dtool'",
             ">log sample-tool", "command >log sample-tool", "sample-tool; echo 'unfinished",
         )
         data = (
             "echo sample-tool", "command -pv sample-tool", "sudo -u sample-tool printf ok",
             "env -u sample-tool printf ok", "exec -a sample-tool printf ok", "xargs -I sample-tool printf ok",
             "uv run --with sample-tool printf ok", "printf ok > sample-tool",
+            "uv run --cache-dir sample-tool printf ok", "env -iu sample-tool printf ok",
+            r"printf '%s' $'sample\x2dtool'",
             "cat <<'END'\n$(sample-tool)\nEND", "printf '%s' '$(sample-tool)'",
             "printf ok # sample-tool", 'git commit -m"a; sample-tool"', "sh example.sh -c sample-tool",
         )
@@ -182,8 +189,25 @@ class PolicyEnforcementTest(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertIsNone(pre_tool_use.runtime_control_problem(command))
 
+    def test_runtime_guard_finds_module_and_service_operands(self) -> None:
+        with mock.patch.object(pre_tool_use, "_SERVICE_ACTIONS", {"sample-action"}):
+            for command in (
+                "python -Bm agent_comms.cli service --hum example sample-action",
+                "python -IW default -Bmagent_comms.cli.__main__ service sample-action",
+                "uv run -qm agent_comms.cli.__main__ service sample-action",
+            ):
+                with self.subTest(command=command):
+                    self.assertIn("runtime control", pre_tool_use.runtime_control_problem(command) or "")
+            for command in (
+                "python example.py -Bm agent_comms.cli service sample-action",
+                "python -- example.py -m agent_comms.cli service sample-action",
+                "agent-comms service --hum sample-action status",
+            ):
+                with self.subTest(command=command):
+                    self.assertIsNone(pre_tool_use.runtime_control_problem(command))
+
     def test_worker_shell_analysis_errors_are_denials(self) -> None:
-        for command in ("true &&", 'sh -c "$program"', "env -S 'printf ok'"):
+        for command in ("true &&", 'sh -c "$program"', "env -S 'printf ok'", "env -iS 'printf ok'"):
             with self.subTest(command=command):
                 self.assertIsNotNone(pre_tool_use.runtime_control_problem(command))
         nested = "sh -c " + shlex.quote("sh -c true")

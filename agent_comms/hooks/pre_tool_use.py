@@ -114,7 +114,7 @@ _RUNTIME_DENIAL = "runtime control command is forbidden for a worker"
 _SERVICE_ACTIONS = {"install", "start", "stop", "uninstall"}
 _WRAPPER_OPERANDS = {
     "command": (),
-    "env": ("-u", "--unset", "-C", "--chdir"),
+    "env": ("-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"),
     "exec": ("-a",),
     "nohup": (),
     "sudo": ("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
@@ -123,8 +123,31 @@ _WRAPPER_OPERANDS = {
     "xargs": ("-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n",
               "--max-args", "-P", "--max-procs", "-s", "--max-chars"),
 }
-_UV_OPERANDS = ("--project", "--directory", "--python", "-p", "--with", "--with-editable",
-                "--with-requirements", "--group", "--extra", "--package", "--index", "--config-file", "--env-file")
+_UV_OPERANDS = (
+    "--project", "--directory", "--extra", "--group", "--only-group", "--no-group", "--with", "-w",
+    "--with-editable", "--with-requirements", "--package", "--python", "-p", "--env-file",
+    "--index", "--default-index", "--find-links", "-f", "--cache-dir", "--config-file", "--resolution",
+    "--prerelease", "--exclude-newer", "--python-platform", "--python-preference",
+)
+_CLI_MODULES = {"agent_comms.cli", "agent_comms.cli.__main__"}
+_ANSI_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+
+
+def _ansi_escape(match: re.Match[str]) -> str:
+    token = match[1]
+    if token in _ANSI_ESCAPES:
+        return _ANSI_ESCAPES[token]
+    if token[0] in "01234567":
+        return chr(int(token, 8) & 0xff)
+    if token[0] in "xuU" and len(token) > 1:
+        value = int(token[1:], 16)
+        return chr(value) if value <= 0x10ffff else "\ufffd"
+    if token.startswith("c") and len(token) == 2:
+        return chr(127 if token[1] == "?" else ord(token[1]) & 31)
+    return match[0]
 
 
 def _literal(node: Node) -> str:
@@ -137,8 +160,9 @@ def _literal(node: Node) -> str:
     text = node.text.decode("utf-8")
     if kind == "raw_string":
         return text[1:-1]
-    if kind == "ansi_c_string" and "\\" not in text:
-        return text[2:-1]
+    if kind == "ansi_c_string":
+        escapes = r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)"
+        return re.sub(escapes, _ansi_escape, text[2:-1], flags=re.DOTALL).partition("\0")[0]
     if kind in {"word", "number", "string_content"}:
         escapes = r'\\(["$`\\\n])' if kind == "string_content" else r"\\(.)"
         return re.sub(escapes, lambda m: "" if m[1] == "\n" else m[1], text, flags=re.DOTALL)
@@ -166,28 +190,74 @@ def _command_words(node: Node, source: bytes) -> list[str]:
     return argv
 
 
-def _options(words: list[str], index: int, takes_value: tuple[str, ...]) -> tuple[int, set[str]]:
-    """Return the operand index and flags, excluding option arguments."""
+def _options(words: list[str], index: int, takes_value: tuple[str, ...], *,
+             shell: bool = False, env: bool = False, abbreviate: tuple[str, ...] = ()) -> tuple[int, set[str]]:
+    """Keep option values out of the command position, including clustered short flags."""
     flags = set()
     while index < len(words):
         option = words[index]
         if option == "--":
             return index + 1, flags
-        if option == "-" or not option.startswith("-"):
+        if env and option == "-":
+            index += 1
+            continue
+        if len(option) < 2 or option[0] not in ("-+" if shell else "-"):
             break
-        flags.add(option.partition("=")[0])
-        index += 2 if option in takes_value else 1
+        index += 1
+        if option.startswith("--"):
+            name, equals, _ = option.partition("=")
+            if abbreviate:
+                matches = [full for full in abbreviate if full.startswith(name)]
+                if len(matches) == 1:
+                    name = matches[0]
+            flags.add(name)
+            if not equals and name in takes_value:
+                index += 1
+        else:
+            for pos, char in enumerate(option[1:], start=1):
+                flag = option[0] + char
+                flags.add(flag)
+                if flag in takes_value:
+                    # The rest of the short cluster is the operand, if present.
+                    if pos == len(option) - 1:
+                        index += 1
+                    break
     return index, flags
 
 
+def _python_cli(words: list[str], index: int) -> str | None:
+    while index < len(words):
+        option = words[index]
+        index += 1
+        if option in {"-", "--"} or not option.startswith("-"):
+            return None
+        if option.startswith("--"):
+            if option == "--check-hash-based-pycs":
+                index += 1
+            continue
+        for pos, char in enumerate(option[1:], start=1):
+            if char in "chV":
+                return None
+            if char in "mWX":
+                value = option[pos + 1:]
+                if not value and index < len(words):
+                    value = words[index]
+                    index += 1
+                if char == "m":
+                    return _agent_control(words, index) if value in _CLI_MODULES else None
+                break
+    return None
+
+
 def _agent_control(words: list[str], index: int) -> str | None:
-    index, flags = _options(words, index, ("--db", "--d"))
+    index, flags = _options(words, index, ("--db",), abbreviate=("--db", "--help"))
     if flags & {"-h", "--help"} or index >= len(words):
         return None
     if words[index] == "converge":
         return _RUNTIME_DENIAL
     if words[index] == "service":
-        index, flags = _options(words, index + 1, ("--human-actor-id",))
+        index, flags = _options(words, index + 1, ("--human-actor-id",),
+                                abbreviate=("--help", "--human-actor-id", "--replace"))
         if index < len(words) and not flags & {"-h", "--help"}:
             action = words[index]
             if action in _SERVICE_ACTIONS or _DYNAMIC in action:
@@ -203,10 +273,10 @@ def _check_invocation(words: list[str], parser: Parser, depth: int) -> str | Non
         if name in _RUNTIME_TOOLS:
             return _RUNTIME_DENIAL
         if name in _WRAPPER_OPERANDS:
-            index, flags = _options(words, index, _WRAPPER_OPERANDS[name])
-            if name == "env" and any(flag == "--split-string" or flag.startswith("-S") for flag in flags):
+            index, flags = _options(words, index, _WRAPPER_OPERANDS[name], env=name == "env")
+            if name == "env" and flags & {"--split-string", "-S"}:
                 return "cannot inspect env split-string mode in a worker shell command"
-            if name == "command" and any(re.fullmatch(r"-[pvV]*[vV][pvV]*", flag) for flag in flags):
+            if name == "command" and flags & {"-v", "-V"}:
                 return None
             if name in {"env", "sudo"}:
                 while index < len(words) and re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", words[index]):
@@ -220,36 +290,21 @@ def _check_invocation(words: list[str], parser: Parser, depth: int) -> str | Non
             if flags & {"-s", "--script", "--gui-script"}:
                 return None
             if flags & {"-m", "--module"}:
-                if index < len(words) and words[index] == "agent_comms.cli":
+                if index < len(words) and words[index] in _CLI_MODULES:
                     return _agent_control(words, index + 1)
                 return None
             continue
         if name in {"sh", "bash", "zsh", "ksh", "dash"}:
-            while index < len(words) and words[index].startswith("-") and words[index] != "--":
-                flag = words[index]
-                index += 1
-                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", flag) and index < len(words):
-                    script = words[index]
-                    if _DYNAMIC in script:
-                        return "cannot inspect a dynamically constructed shell -c program"
-                    return _check_shell(script, parser, depth + 1)
-                if flag in {"-o", "-O", "--rcfile", "--init-file"}:
-                    index += 1
+            index, flags = _options(words, index, ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"),
+                                    shell=True)
+            if "-c" in flags and index < len(words):
+                script = words[index]
+                if _DYNAMIC in script:
+                    return "cannot inspect a dynamically constructed shell -c program"
+                return _check_shell(script, parser, depth + 1)
             return None
         if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", name):
-            while index < len(words) and words[index].startswith("-"):
-                option = words[index]
-                index += 1
-                if option.startswith("-m"):
-                    module = option[2:]
-                    if not module and index < len(words):
-                        module = words[index]
-                        index += 1
-                    return _agent_control(words, index) if module == "agent_comms.cli" else None
-                if option in {"-c", "-", "--"} or option.startswith("-c"):
-                    return None
-                if option in {"-X", "-W"}:
-                    index += 1
+            return _python_cli(words, index)
         if name == "agent-comms":
             return _agent_control(words, index)
         return None

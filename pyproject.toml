@@ -7,7 +7,8 @@ requires-python = ">=3.11"
 # an install; it is a dependency, not an extra.
 dependencies = [
     "mcp[cli]>=1.0,<2",
-    # The worker hook inspects Bash syntax without executing the command.
+    # Wheel installs use these exact parser and grammar versions because the
+    # worker hook relies on their syntax tree fields to locate commands.
     "tree-sitter==0.27.0",
     "tree-sitter-bash==0.25.1",
 ]

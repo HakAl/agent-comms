@@ -100,10 +100,11 @@ dispatch ledger with an idempotency key, a **policy** and a time limit.
   denies the runtime's file tools (Claude's Read, Edit and Write, Codex's
   `apply_patch`) a path outside the project root, and denies shell commands
   that match a fixed list of network and external-write patterns.
-  For worker Bash calls it also parses command positions, including pipelines,
-  groups and command substitutions. It denies `launchctl`, `systemctl`,
-  `supervisorctl`, `agent-comms converge` and the install, start, stop and
-  uninstall actions of `agent-comms service`. Workers can still check
+  For worker shell calls it parses Bash syntax to find command positions,
+  including pipelines, groups and command substitutions. It denies
+  `launchctl`, `systemctl`, `supervisorctl` and the install, start, stop and
+  uninstall actions of `agent-comms service`. The hook also reserves
+  `agent-comms converge` for deployments that provide it. Workers can still check
   `agent-comms service status` or search project files for those names.
   The hook follows literal invocations through common shell wrappers and
   inspects literal shell `-c` programs. It denies unparseable syntax, dynamic
