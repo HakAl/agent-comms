@@ -5,7 +5,12 @@ description = "Local architect communication relay for multi-agent terminal work
 requires-python = ">=3.11"
 # The MCP server is layer 1 of the product, so an install without mcp is not
 # an install; it is a dependency, not an extra.
-dependencies = ["mcp[cli]>=1.0,<2"]
+dependencies = [
+    "mcp[cli]>=1.0,<2",
+    # The worker hook inspects Bash syntax without executing the command.
+    "tree-sitter==0.27.0",
+    "tree-sitter-bash==0.25.1",
+]
 
 [project.optional-dependencies]
 # Exact pin, not a floor: an unbounded spec resolves per-interpreter, and

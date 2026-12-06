@@ -150,6 +150,28 @@ export PROJECT_A_ROOT="$work/project"
 mkdir -p "$PROJECT_A_ROOT"
 cd "$work"
 
+# The native parser is imported only when the installed worker hook receives Bash.
+"$UV_TOOL_DIR/agent-comms/bin/python" -I - <<'PYHOOK' || fail "installed worker Bash hook decisions"
+import json
+import os
+import subprocess
+import sys
+from agent_comms.policies import compile_policy
+from agent_comms.store import WORKER_DISPATCH_POLICY
+
+policy = compile_policy(WORKER_DISPATCH_POLICY)
+for command, expected in (("printf ok", "allow"), ("launchctl help", "deny")):
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+    result = subprocess.run([sys.executable, str(policy.hook_path)], env={**os.environ, **policy.env},
+                            input=json.dumps(payload), text=True, capture_output=True, check=True)
+    decision = json.loads(result.stdout)["hookSpecificOutput"]
+    if decision["permissionDecision"] != expected or (
+        expected == "deny" and "runtime control" not in decision.get("permissionDecisionReason", "")
+    ):
+        raise SystemExit(f"unexpected installed hook decision: {decision}")
+PYHOOK
+info "installed worker Bash hook allowed a project command and denied runtime control"
+
 "$bin/agent-comms" version >version.json
 python3 - "$UV_TOOL_DIR" "$expected_pins" <<'PY' || fail "version does not describe an install without a checkout"
 import json, os, sys

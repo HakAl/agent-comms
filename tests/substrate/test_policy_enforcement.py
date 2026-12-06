@@ -2,12 +2,15 @@ import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_com
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agent_comms.hooks import pre_tool_use
 from agent_comms.policies import OPERATOR_MAILBOX_POLICY, compile_policy
 from agent_comms.store import WORKER_DISPATCH_POLICY
 
@@ -121,6 +124,79 @@ class PolicyEnforcementTest(unittest.TestCase):
                             self.policy_env(str(root)),
                         )
                     )
+
+    def test_worker_bash_runtime_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as project:
+            env = self.policy_env(project)
+            for command in (
+                "/bin/launchctl help", "systemctl --version", "supervisorctl help",
+                "agent-comms --db example.sqlite converge", "agent-comms service start",
+                "agent-comms service stop", "agent-comms service --replace install",
+                "agent-comms service --human-actor-id example uninstall", "uv run -m agent_comms.cli service stop", "agent-comms service uninstall",
+                "env EXAMPLE=1 uv run -- python3 -B -m agent_comms.cli service stop",
+                "sh -lc 'agent-comms service stop'", "command launchctl help",
+                "true; (supervisorctl help)", 'printf "%s" "$(systemctl --version)"',
+            ):
+                with self.subTest(command=command):
+                    result = self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}, env)
+                    self.assert_denied(result)
+                    self.assertIn("runtime control", result["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_worker_bash_keeps_ordinary_commands_and_mentions(self) -> None:
+        with tempfile.TemporaryDirectory() as project:
+            env = self.policy_env(project)
+            for command in (
+                "agent-comms service status", "agent-comms --db example.sqlite doctor", "uv run pytest",
+                "printf '%s' launchctl 'agent-comms converge'", "command -v launchctl",
+                "rg 'systemctl' docs/ # supervisorctl", "cat <<'DOC'\nagent-comms service stop\nDOC",
+                "python -c 'print(1)' -m agent_comms.cli converge", "git status && (printf ok | cat)",
+            ):
+                with self.subTest(command=command):
+                    self.assert_allowed(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}, env))
+
+    def test_runtime_guard_distinguishes_executables_from_shell_data(self) -> None:
+        # Exercise shell structure against an invented executable. The hook only parses text.
+        commands = (
+            "true && sample-tool", "false || sample-tool", "true; sample-tool", "true & sample-tool",
+            "true\nsample-tool", "true | sample-tool", "(sample-tool)", "{ sample-tool; }",
+            "if true; then sample-tool; fi", 'echo "$(printf x; sample-tool)"',
+            "echo `sample-tool`", "cat <(sample-tool)", "cat <<END\n$(sample-tool)\nEND",
+            "TRACE=1 /usr/bin/'sample-'tool", r"sample\-tool", "sam\\\nple-tool",
+            "env -u HOME TAG=\"$var\" time -p sample-tool", "exec -a alias sample-tool",
+            "sudo -u tester nohup sample-tool", "xargs -n 1 -- sample-tool",
+            "uv --directory folder run --with example -- sample-tool", "bash -lc 'sample-tool'",
+            ">log sample-tool", "command >log sample-tool", "sample-tool; echo 'unfinished",
+        )
+        data = (
+            "echo sample-tool", "command -pv sample-tool", "sudo -u sample-tool printf ok",
+            "env -u sample-tool printf ok", "exec -a sample-tool printf ok", "xargs -I sample-tool printf ok",
+            "uv run --with sample-tool printf ok", "printf ok > sample-tool",
+            "cat <<'END'\n$(sample-tool)\nEND", "printf '%s' '$(sample-tool)'",
+            "printf ok # sample-tool", 'git commit -m"a; sample-tool"', "sh example.sh -c sample-tool",
+        )
+        with mock.patch.object(pre_tool_use, "_RUNTIME_TOOLS", {"sample-tool"}):
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertIn("runtime control", pre_tool_use.runtime_control_problem(command) or "")
+            for command in data:
+                with self.subTest(command=command):
+                    self.assertIsNone(pre_tool_use.runtime_control_problem(command))
+
+    def test_worker_shell_analysis_errors_are_denials(self) -> None:
+        for command in ("true &&", 'sh -c "$program"', "env -S 'printf ok'"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(pre_tool_use.runtime_control_problem(command))
+        nested = "sh -c " + shlex.quote("sh -c true")
+        with mock.patch.object(pre_tool_use, "_MAX_SHELL_DEPTH", 1):
+            self.assertIn("nested shell", pre_tool_use.runtime_control_problem(nested) or "")
+
+    def test_runtime_control_check_is_worker_only(self) -> None:
+        with tempfile.TemporaryDirectory() as project:
+            payload = {"tool_name": "Bash", "tool_input": {"command": "launchctl help"}}
+            env = self.operator_policy_env(project)
+            self.assert_allowed(self.run_hook(payload, env))
+            env.pop("WAKE_POLICY")
+            self.assert_allowed(self.run_hook(payload, env))
 
     def test_hook_denies_network_write_bash_commands(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

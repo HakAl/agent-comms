@@ -6,6 +6,10 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
 
 WORKER_POLICY = "worker_dispatch_readwrite_bounded"
 OPERATOR_MAILBOX_POLICY = "operator_mailbox"
@@ -100,6 +104,195 @@ def blocks_network_write(command: str) -> bool:
     return any(pattern.search(command) for pattern in NETWORK_WRITE_PATTERNS)
 
 
+# Only literal command positions are classified. A NUL cannot be part of a
+# shell argument, so it can stand for a fragment requiring expansion without
+# being mistaken for a literal name (or turning two literal fragments into one).
+_DYNAMIC = "\0"
+_MAX_SHELL_DEPTH = 16
+_RUNTIME_TOOLS = {"launchctl", "systemctl", "supervisorctl"}
+_RUNTIME_DENIAL = "runtime control command is forbidden for a worker"
+_SERVICE_ACTIONS = {"install", "start", "stop", "uninstall"}
+_WRAPPER_OPERANDS = {
+    "command": (),
+    "env": ("-u", "--unset", "-C", "--chdir"),
+    "exec": ("-a",),
+    "nohup": (),
+    "sudo": ("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
+             "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type"),
+    "time": ("-f", "--format", "-o", "--output"),
+    "xargs": ("-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n",
+              "--max-args", "-P", "--max-procs", "-s", "--max-chars"),
+}
+_UV_OPERANDS = ("--project", "--directory", "--python", "-p", "--with", "--with-editable",
+                "--with-requirements", "--group", "--extra", "--package", "--index", "--config-file", "--env-file")
+
+
+def _literal(node: Node) -> str:
+    """Remove shell quoting from a syntax node without performing expansions."""
+    kind = node.type
+    if kind in {"command_name", "concatenation", "string"}:
+        return "".join(_literal(part) for part in node.named_children)
+    if kind not in {"raw_string", "ansi_c_string", "word", "number", "string_content"}:
+        return _DYNAMIC
+    text = node.text.decode("utf-8")
+    if kind == "raw_string":
+        return text[1:-1]
+    if kind == "ansi_c_string" and "\\" not in text:
+        return text[2:-1]
+    if kind in {"word", "number", "string_content"}:
+        escapes = r'\\(["$`\\\n])' if kind == "string_content" else r"\\(.)"
+        return re.sub(escapes, lambda m: "" if m[1] == "\n" else m[1], text, flags=re.DOTALL)
+    return _DYNAMIC
+
+
+def _command_words(node: Node, source: bytes) -> list[str]:
+    words = [node.child_by_field_name("name"), *node.children_by_field_name("argument")]
+    parent = node.parent
+    if parent.type == "redirected_statement" and parent.child_by_field_name("body") == node:
+        # The Bash grammar attaches trailing arguments to the redirect. The
+        # first destination is the file, subsequent ones are command arguments.
+        for redirect in parent.children_by_field_name("redirect"):
+            if redirect.type == "file_redirect":
+                words.extend(redirect.children_by_field_name("destination")[1:])
+    argv = []
+    end = 0
+    for word in words:
+        value = _literal(word)
+        if argv and re.fullmatch(rb"(?:\\\n)+", source[end:word.start_byte]):
+            argv[-1] += value
+        else:
+            argv.append(value)
+        end = word.end_byte
+    return argv
+
+
+def _options(words: list[str], index: int, takes_value: tuple[str, ...]) -> tuple[int, set[str]]:
+    """Return the operand index and flags, excluding option arguments."""
+    flags = set()
+    while index < len(words):
+        option = words[index]
+        if option == "--":
+            return index + 1, flags
+        if option == "-" or not option.startswith("-"):
+            break
+        flags.add(option.partition("=")[0])
+        index += 2 if option in takes_value else 1
+    return index, flags
+
+
+def _agent_control(words: list[str], index: int) -> str | None:
+    index, flags = _options(words, index, ("--db", "--d"))
+    if flags & {"-h", "--help"} or index >= len(words):
+        return None
+    if words[index] == "converge":
+        return _RUNTIME_DENIAL
+    if words[index] == "service":
+        index, flags = _options(words, index + 1, ("--human-actor-id",))
+        if index < len(words) and not flags & {"-h", "--help"}:
+            action = words[index]
+            if action in _SERVICE_ACTIONS or _DYNAMIC in action:
+                return _RUNTIME_DENIAL
+    return None
+
+
+def _check_invocation(words: list[str], parser: Parser, depth: int) -> str | None:
+    index = 0
+    while index < len(words):
+        name = words[index].rsplit("/", 1)[-1]
+        index += 1
+        if name in _RUNTIME_TOOLS:
+            return _RUNTIME_DENIAL
+        if name in _WRAPPER_OPERANDS:
+            index, flags = _options(words, index, _WRAPPER_OPERANDS[name])
+            if name == "env" and any(flag == "--split-string" or flag.startswith("-S") for flag in flags):
+                return "cannot inspect env split-string mode in a worker shell command"
+            if name == "command" and any(re.fullmatch(r"-[pvV]*[vV][pvV]*", flag) for flag in flags):
+                return None
+            if name in {"env", "sudo"}:
+                while index < len(words) and re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", words[index]):
+                    index += 1
+            continue
+        if name in {"uv", "agent-comms-uv"}:
+            index, _ = _options(words, index, _UV_OPERANDS)
+            if index >= len(words) or words[index] != "run":
+                return None
+            index, flags = _options(words, index + 1, _UV_OPERANDS)
+            if flags & {"-s", "--script", "--gui-script"}:
+                return None
+            if flags & {"-m", "--module"}:
+                if index < len(words) and words[index] == "agent_comms.cli":
+                    return _agent_control(words, index + 1)
+                return None
+            continue
+        if name in {"sh", "bash", "zsh", "ksh", "dash"}:
+            while index < len(words) and words[index].startswith("-") and words[index] != "--":
+                flag = words[index]
+                index += 1
+                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", flag) and index < len(words):
+                    script = words[index]
+                    if _DYNAMIC in script:
+                        return "cannot inspect a dynamically constructed shell -c program"
+                    return _check_shell(script, parser, depth + 1)
+                if flag in {"-o", "-O", "--rcfile", "--init-file"}:
+                    index += 1
+            return None
+        if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", name):
+            while index < len(words) and words[index].startswith("-"):
+                option = words[index]
+                index += 1
+                if option.startswith("-m"):
+                    module = option[2:]
+                    if not module and index < len(words):
+                        module = words[index]
+                        index += 1
+                    return _agent_control(words, index) if module == "agent_comms.cli" else None
+                if option in {"-c", "-", "--"} or option.startswith("-c"):
+                    return None
+                if option in {"-X", "-W"}:
+                    index += 1
+        if name == "agent-comms":
+            return _agent_control(words, index)
+        return None
+    return None
+
+
+def _check_shell(command: str, parser: Parser, depth: int) -> str | None:
+    if depth > _MAX_SHELL_DEPTH:
+        return "worker shell command exceeds the nested shell inspection limit"
+    source = command.encode("utf-8")
+    if len(source) > 1024 * 1024 or b"\0" in source:
+        return "worker shell command exceeds the parser's input limits"
+    root = parser.parse(source).root_node
+    if root.has_error:
+        # An unfinished final quote historically reaches the shell for its own
+        # syntax diagnostic. Inspect the completed tree first, including any
+        # earlier commands. The original input is never changed or executed.
+        for quote in (b"'", b'"'):
+            root = parser.parse(source + quote).root_node
+            if not root.has_error:
+                break
+        else:
+            return "worker shell command could not be parsed as Bash"
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "command":
+            reason = _check_invocation(_command_words(node, source), parser, depth)
+            if reason:
+                return reason
+        pending.extend(node.named_children)
+    return None
+
+
+def runtime_control_problem(command: str) -> str | None:
+    # Import inside the checked worker path. main() reports an unavailable
+    # parser as a structured hook denial for either runtime.
+    from tree_sitter import Language, Parser
+    import tree_sitter_bash
+
+    return _check_shell(command, Parser(Language(tree_sitter_bash.language())), 0)
+
+
 PATCH_FILE_HEADERS = ("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:")
 # Selects another environment, whose working directory the hook is not told.
 PATCH_ENVIRONMENT_HEADER = "*** Environment ID:"
@@ -178,8 +371,13 @@ def evaluate(
         if not all(is_inside_project(path, project_root, cwd) for path in patched):
             return deny(f"{WORKER_POLICY} forbids file access outside AGENT_COMMS_PROJECT_ROOT")
 
-    if tool_name == "Bash" and blocks_network_write(bash_command(input_payload)):
-        return deny(f"{WORKER_POLICY} forbids network/external write commands")
+    if tool_name == "Bash":
+        command = bash_command(input_payload)
+        if blocks_network_write(command):
+            return deny(f"{WORKER_POLICY} forbids network/external write commands")
+        reason = runtime_control_problem(command)
+        if reason:
+            return deny(reason)
 
     return allow()
 

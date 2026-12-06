@@ -12,14 +12,14 @@ from . import paths
 logger = logging.getLogger(__name__)
 
 SURFACE_ROOT = paths.REPO_ROOT.resolve()
-CONTRACT_VERSION: int = 36
+CONTRACT_VERSION: int = 38
 # Version of the consumer-visible dispatch contract. A loaded MCP process
 # refuses dispatch when its version differs from this checkout's, so advance it
 # for any change a stale process could misapply. A contract-compatible change to
 # a CONTRACT_GOVERNING file refreshes CONTRACT_SURFACE_DIGEST (the canonical
 # contract_surface_digest() over that surface) and keeps the version.
 CONTRACT_SURFACE_DIGEST = (
-    "680fe973b3715c4c84b563eda371549df9a74f2b6ceb4352914364d9a3dc97ff"
+    "d4c7e5b1f03d5acdbb1f6d11afceeb0628b75ad0c35b4d3d14a75579210662c7"
 )
 
 
