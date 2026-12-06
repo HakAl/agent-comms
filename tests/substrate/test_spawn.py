@@ -561,6 +561,14 @@ class RenderSpawnTest(unittest.TestCase):
             snapshot = self.tmp / "snapshot"
             claude_startup.snapshot_instructions(project.resolve(), snapshot)
             self.assertEqual(snapshot.read_bytes(), b"project instructions")
+            if sys.platform == "darwin":
+                # macOS Python builds can omit O_SEARCH even when the kernel supports it.
+                older_os = types.SimpleNamespace(**vars(os))
+                vars(older_os).pop("O_SEARCH", None)
+                second = self.tmp / "snapshot-without-os-constant"
+                with mock.patch.object(claude_startup, "os", older_os):
+                    claude_startup.snapshot_instructions(project.resolve(), second)
+                self.assertEqual(second.read_bytes(), b"project instructions")
         finally:
             ancestor.chmod(0o700)
 

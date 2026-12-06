@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -86,7 +87,12 @@ def snapshot_instructions(project: Path, destination: Path) -> Path | None:
     if not project.is_absolute() or ".." in project.parts:
         raise ValueError("Claude worker project root must be a canonical absolute path")
     # Traverse known names without requesting permission to list the directory.
-    search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    if sys.platform == "darwin":
+        # Darwin's sys/fcntl.h defines O_SEARCH as O_EXEC (0x40000000) | O_DIRECTORY.
+        # Python builds targeting an older SDK may omit the name.
+        search = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+    else:
+        search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
     dir_flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
         parent = os.open(project.anchor, dir_flags)
