@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 PRIORITIES = {"low", "normal", "high", "blocker"}
 KINDS = {"agent", "human", "system"}
@@ -25,6 +25,19 @@ STATUSES = {"sent", "read", "acknowledged", "closed", "cancelled"}
 
 class ValidationError(ValueError):
     """Raised when caller input does not match the relay contract."""
+
+
+ListMode = Literal["full", "index", "detail"]
+
+
+def validate_list_view(mode: ListMode, target_actor_id: str | None) -> None:
+    if mode == "detail":
+        if not isinstance(target_actor_id, str) or not target_actor_id.strip():
+            raise ValidationError("detail mode requires a nonblank target_actor_id")
+    elif mode not in ("full", "index"):
+        raise ValidationError("mode must be full, index or detail")
+    elif target_actor_id is not None:
+        raise ValidationError("target_actor_id is only valid in detail mode")
 
 
 def require_non_empty(value: str, field: str) -> str:

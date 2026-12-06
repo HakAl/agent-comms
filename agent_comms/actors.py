@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .clock import utc_now
 from .db import Database, is_declined_worker
-from .schema import ValidationError, validate_actor_id_for_kind, validate_kind
+from .schema import ListMode, ValidationError, validate_actor_id_for_kind, validate_kind, validate_list_view
 
 OPERATOR_ACTOR_ENV = "AGENT_COMMS_OPERATOR_ACTOR"
 
@@ -198,10 +198,19 @@ class ActorRegistry:
             rows = conn.execute("select * from agents order by team, id").fetchall()
         return [self._agent_row(row) for row in rows]
 
-    def list_actors(self) -> list[dict]:
+    def list_actors(self, *, mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+        validate_list_view(mode, target_actor_id)
         self._db.init()
         with self._db.connection() as conn:
-            rows = conn.execute("select * from actors order by kind, display_name, id").fetchall()
+            if mode == "index":
+                rows = conn.execute(
+                    "select id, kind, display_name, team, role from actors order by kind, display_name, id"
+                )
+                return [dict(row) for row in rows]
+            if mode == "detail":
+                rows = conn.execute("select * from actors where id = ?", (target_actor_id,)).fetchall()
+            else:
+                rows = conn.execute("select * from actors order by kind, display_name, id").fetchall()
         return [self._actor_row(row) for row in rows]
 
     def whoami(self, actor_id: str) -> dict:

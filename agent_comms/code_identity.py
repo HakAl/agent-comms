@@ -12,14 +12,14 @@ from . import paths
 logger = logging.getLogger(__name__)
 
 SURFACE_ROOT = paths.REPO_ROOT.resolve()
-CONTRACT_VERSION: int = 38
+CONTRACT_VERSION: int = 40
 # Version of the consumer-visible dispatch contract. A loaded MCP process
 # refuses dispatch when its version differs from this checkout's, so advance it
 # for any change a stale process could misapply. A contract-compatible change to
 # a CONTRACT_GOVERNING file refreshes CONTRACT_SURFACE_DIGEST (the canonical
 # contract_surface_digest() over that surface) and keeps the version.
 CONTRACT_SURFACE_DIGEST = (
-    "755fd62544917672b079d4a18b775dc8dd87ad9fa189bd5cd79a016e29e1c408"
+    "e5e9781544db50e9b3553663e0bbdd0d1a8e3bad40e5a545c2af0118e931714a"
 )
 
 
@@ -60,6 +60,7 @@ INCLUDED_EXPLICIT = frozenset(
         "agent_comms/schema.py",
         "agent_comms/settlement_plan.py",
         "agent_comms/spawn.py",
+        "agent_comms/status.py",
         "agent_comms/store.py",
         "agent_comms/supervisor.py",
         "agent_comms/terminal_statuses.py",
@@ -115,6 +116,7 @@ CONTRACT_GOVERNING = frozenset(
         "agent_comms/schema.py",
         "agent_comms/settlement_plan.py",
         "agent_comms/spawn.py",
+        "agent_comms/status.py",
         "agent_comms/store.py",
         "agent_comms/supervisor.py",
         "agent_comms/supervising/__init__.py",
@@ -160,7 +162,6 @@ EXCLUDED_WITH_REASON = {
     "agent_comms/demo.py": "first-run fake-worker demo for the operator CLI; dispatches through the existing dispatch_agent entry point, off the dispatch spawn path",
     "agent_comms/push_approval.py": "separate guarded-push approval workflow, off the dispatch spawn path",
     "agent_comms/release.py": "release metadata self-reporting for operator CLI, off the dispatch spawn path",
-    "agent_comms/status.py": "Store imports it, but it has no dispatch allow-decision or worker-execution dependency",
     "agent_comms/__init__.py": "package marker with no dispatch logic",
     "scripts/guarded-push": "checkout guarded-push launcher; its logic is the excluded agent_comms/push_approval.py and agent_comms/review.py, off the dispatch spawn path",
 }

@@ -8,6 +8,7 @@ from uuid import uuid4
 from .actors import ActorRegistry
 from .clock import utc_now
 from .db import Database
+from .schema import ListMode, validate_list_view
 from . import param_leak
 
 
@@ -59,9 +60,33 @@ class StatusBoard:
             )
         return {"id": status_id, "agent_id": agent_id, "created_at": now}
 
-    def list_status(self) -> list[dict]:
+    def list_status(self, *, mode: ListMode = "full", target_actor_id: str | None = None) -> list[dict]:
+        validate_list_view(mode, target_actor_id)
         self._db.init()
         with self._db.connection() as conn:
+            if mode == "index":
+                rows = conn.execute(
+                    """
+                    select s.id, s.agent_id, s.created_at, s.summary
+                    from agents a join statuses s on s.rowid = (
+                      select rowid from statuses where agent_id = a.id
+                      order by created_at desc, rowid desc limit 1
+                    )
+                    order by a.id
+                    """
+                )
+                return [
+                    {"id": row["id"], "agent_id": row["agent_id"], "created_at": row["created_at"],
+                     "summary_preview": row["summary"][:160]}
+                    for row in rows
+                ]
+            if mode == "detail":
+                row = conn.execute(
+                    "select * from statuses where agent_id = ? order by created_at desc, rowid desc limit 1",
+                    (target_actor_id,),
+                ).fetchone()
+                return [self._status_row(row)] if row is not None else []
+            # Full mode preserves all posts tied at an agent's latest timestamp.
             rows = conn.execute(
                 """
                 select s.*

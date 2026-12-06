@@ -12,10 +12,11 @@ Your identity is fixed by the MCP server this session was started with. Call
 
 ## Operating rules
 
-1. **At session start**, call `list_inbox` and `list_status`. If a prior
+1. **At session start**, call `list_inbox` and `list_status(mode="index")`. If a prior
    session left a handoff, `read_handoff` returns it.
-2. **Before work that may affect another team**, check `list_status` for that
-   team.
+2. **Before work that may affect another team**, find its architect with
+   `list_actors(mode="index")` and read their latest status with
+   `list_status(mode="detail", target_actor_id=...)`.
 3. **Send concise cross-team findings** with `send_message`. Prefer file refs
    over pasted content.
 4. **If a message affects your lane**, call `ack_message` with the action
