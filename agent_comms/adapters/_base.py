@@ -182,9 +182,14 @@ class ProcessSpawnAdapter:
         if policy.bootstrap_marker not in " ".join(args):
             raise RuntimeError(f"spawn args must include bootstrap marker {policy.bootstrap_marker}")
 
+        worker_log = self._worker_log_path(context)
         zdotdir = self._worker_zdotdir(context)
-        env = self._build_env(context, policy, spawn, zdotdir=zdotdir)
-        args = self._args_for_env(args, env, context)
+        try:
+            env = self._build_env(context, policy, spawn, zdotdir=zdotdir)
+            args = self._args_for_env(args, env, context)
+        except Exception:
+            self._cleanup_zdotdir(zdotdir)
+            raise
 
         # Conservative spawn-time janitor over the protected control root only:
         # it removes just the run directories whose versioned owner marker names
@@ -198,7 +203,6 @@ class ProcessSpawnAdapter:
         # The native runtime child; the supervisor wrapper carries the TTL and run
         # token over the inherited socketpair bootstrap, never on this argv.
         child_command = [command, *args]
-        worker_log = self._worker_log_path(context)
         log_file = None
         events_file = None
         worker_events = None
@@ -372,7 +376,11 @@ class ProcessSpawnAdapter:
         safe_actor_id = "".join(char if char.isalnum() or char in "._-" else "_" for char in actor_id)
         parent = Path(tempfile.mkdtemp(prefix=f"agent-comms-zdotdir-{safe_actor_id}-"))
         zdotdir = parent / "empty-zdotdir"
-        zdotdir.mkdir(mode=0o500)
+        try:
+            zdotdir.mkdir(mode=0o500)
+        except OSError:
+            parent.rmdir()
+            raise
         return zdotdir
 
     @staticmethod
@@ -441,8 +449,7 @@ class ProcessSpawnAdapter:
         return resolved
 
     def _args_for_env(self, args: list[str], env: dict[str, str], context: DispatchContext) -> list[str]:
-        """The child arguments once the run's environment exists. Default:
-        unchanged. Must not raise: the run's ZDOTDIR is already allocated."""
+        """The child arguments once the run's environment exists."""
         return args
 
     def _uses_live_worker_prompt(self, context: DispatchContext) -> bool:

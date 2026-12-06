@@ -36,7 +36,7 @@ class ClaudeSpawnRowNotPinnedError(RuntimeError):
 
 
 class ClaudeSpawnArgsStaleError(RuntimeError):
-    """A Claude actor spawn row asks for stream-json output without --verbose."""
+    """Stored arguments conflict with the required Claude worker launch options."""
 
 
 class ClaudeShellStartupUnpinned(RuntimeError):
@@ -115,6 +115,16 @@ class ClaudeAdapter(ProcessSpawnAdapter):
         if context.recipient.get("runtime") not in self.supported_runtimes:
             return None
         args = [*prefix, *stored]
+        managed = {
+            "--setting-sources", "--append-system-prompt-file", "--system-prompt-file",
+            "--append-system-prompt", "--system-prompt", "--add-dir", "--bare", "--safe-mode", "--",
+        }
+        for arg in args:
+            option = arg.partition("=")[0]
+            if option in managed:
+                raise ClaudeSpawnArgsStaleError(
+                    f"Claude worker startup is managed by the adapter; remove {option} from the spawn block"
+                )
         # The shell startup pins ride the one settings value the adapter
         # renders; any other settings option would be one it did not.
         problem = claude_startup.settings_option_problem(args)
@@ -143,7 +153,7 @@ class ClaudeAdapter(ProcessSpawnAdapter):
             if named:
                 raise ClaudeShellStartupUnpinned(
                     f"spawn.env for {context.recipient['id']} sets {', '.join(named)}, which the adapter pins "
-                    "to keep operator shell startup files out of worker commands; remove it from the spawn block"
+                    "for Claude worker startup; remove it from the spawn block"
                 )
         return super()._spawn_env(spawn, context, policy)
 
@@ -158,7 +168,14 @@ class ClaudeAdapter(ProcessSpawnAdapter):
             return args
         # The binding preflight has established exactly one settings option.
         at = args.index(claude_startup.SETTINGS_OPTION) + 1
-        return [*args[:at], claude_startup.with_run_env(args[at], env["ZDOTDIR"]), *args[at + 1:]]
+        settings = claude_startup.with_run_env(args[at], env["ZDOTDIR"])
+        options = ["--setting-sources", ""]
+        snapshot = claude_startup.snapshot_instructions(
+            Path(context.recipient["project_root"]), Path(env["ZDOTDIR"]).parent / "worker-instructions.md"
+        )
+        if snapshot is not None:
+            options.extend(["--append-system-prompt-file", str(snapshot)])
+        return [*args[:at], settings, *options, *args[at + 1:]]
 
     @staticmethod
     def _run_version(binary: Path) -> subprocess.CompletedProcess[str]:

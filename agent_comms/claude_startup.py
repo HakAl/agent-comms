@@ -40,10 +40,17 @@ against the pinned build (``tests/cells/test_cell_claude.py``).
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
+from contextlib import ExitStack
+from pathlib import Path
 
-# What every shell Claude starts for a worker is given.
-PINNED_ENV = {"BASH_ENV": "", "ENV": "", "SHLVL": "1"}
+# These pins apply both during Claude startup and to the shells it starts.
+PINNED_ENV = {"BASH_ENV": "", "ENV": "", "SHLVL": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 SETTINGS_OPTION = "--settings"
+# Bound the local copy made before the supervised worker and its TTL start.
+MAX_INSTRUCTION_BYTES = 1024 * 1024
 
 
 def settings_option_problem(args: list[str]) -> str | None:
@@ -69,3 +76,48 @@ def with_run_env(settings: str, zdotdir: str) -> str:
     value = json.loads(settings)
     value["env"] = {**PINNED_ENV, "ZDOTDIR": zdotdir}
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def snapshot_instructions(project: Path, destination: Path) -> Path | None:
+    """Copy the first root instruction file using the opened project's directory fd.
+
+    Registered project roots are canonical absolute paths. Opening each component
+    relative to its parent also keeps a renamed ancestor from redirecting a read.
+    """
+    if not project.is_absolute() or ".." in project.parts:
+        raise ValueError("Claude worker project root must be a canonical absolute path")
+    # Traverse known names without requesting permission to list the directory.
+    if sys.platform == "darwin":
+        # Darwin's sys/fcntl.h defines O_SEARCH as O_EXEC (0x40000000) | O_DIRECTORY.
+        # Python builds targeting an older SDK may omit the name.
+        search = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+    else:
+        search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    dir_flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as opened:
+        parent = os.open(project.anchor, dir_flags)
+        opened.callback(os.close, parent)
+        for part in project.parts[1:]:
+            parent = os.open(part, dir_flags, dir_fd=parent)
+            opened.callback(os.close, parent)
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            except FileNotFoundError:
+                continue
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError(f"Claude worker instructions {name} must be a single-link regular file")
+                if info.st_size > MAX_INSTRUCTION_BYTES:
+                    raise ValueError(f"Claude worker instructions {name} exceed {MAX_INSTRUCTION_BYTES} bytes")
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    content = source.read(info.st_size + 1)
+                if len(content) != info.st_size or os.fstat(fd).st_mtime_ns != info.st_mtime_ns:
+                    raise ValueError(f"Claude worker instructions {name} changed during dispatch; retry")
+                with destination.open("xb") as snapshot:
+                    snapshot.write(content)
+            finally:
+                os.close(fd)
+            return destination
+    return None

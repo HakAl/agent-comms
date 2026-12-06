@@ -605,12 +605,35 @@ the certification fixture the snapshot ran `.bash_profile` and `.bashrc`
 once each under bash, and `.zshrc` once under zsh; your own login profile
 may source more.
 
+Claude workers keep your Claude Code login and launch with empty
+`--setting-sources`. User, project and local settings are excluded. The
+adapter still supplies its policy settings, hooks and MCP configuration. It
+sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in both the launch environment and
+the explicit settings. Managed settings retain their normal precedence.
+
+To give the worker project instructions, put them in a regular `CLAUDE.md`
+at the registered project root, or in `AGENTS.md` there if `CLAUDE.md` is
+absent. Each dispatch copies the first available file into its private run
+directory and passes the copy with `--append-system-prompt-file`. The worker
+can run with neither file. Use a regular file of at most 1 MiB with a
+single link. A symbolic link or special file at the selected path stops dispatch. Only the selected file's literal contents are appended.
+Put instructions the worker needs directly in that file. Keep setting
+sources, system prompt options, `--add-dir`, `--bare`, `--safe-mode` and
+the option terminator (`--`) out of a custom Claude spawn block.
+
+On macOS arm64, a disposable profile on Claude Code 2.1.330 loaded personal
+instructions, a personal hook and auto memory under the default launch.
+With the worker options, only the explicit instruction and hook markers
+appeared. The runtime used the profile's synthetic login for the request
+to a loopback endpoint.
+
 Claude worker commands must use the exact absolute path to the pinned binary.
 If you set `AGENT_COMMS_CLAUDE_VERSIONS_DIR`, use an absolute directory.
 If a stored command uses a relative path or a symlink alias, re-register
 the actor with the standard Claude spawn template (`{claude_binary}`).
 
-For Claude, a `spawn.env` that sets `SHLVL`, `BASH_ENV` or `ENV` is refused
+For Claude, a `spawn.env` that sets `SHLVL`, `BASH_ENV`, `ENV` or
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` is refused
 before the worker starts, and so is a stored spawn row with a second
 `--settings` option or the joined `--settings=...` form (recover with
 `agent-comms rerender-spawn <actor> --apply`, which needs the operator

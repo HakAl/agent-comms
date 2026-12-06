@@ -85,7 +85,7 @@ class ClaudeAdapterTest(unittest.TestCase):
                 recipient={
                     "id": "alpha-worker",
                     "runtime": "claude",
-                    "project_root": str(root),
+                    "project_root": str(root.resolve()),
                     "spawn": {
                         "command": "{claude_binary}",
                         "args": [
@@ -141,7 +141,7 @@ class ClaudeAdapterTest(unittest.TestCase):
                 recipient={
                     "id": "alpha-worker",
                     "runtime": "claude",
-                    "project_root": str(root),
+                    "project_root": str(root.resolve()),
                     "spawn": {
                         "command": "{claude_binary}",
                         "args": ["{subject}"],
@@ -170,7 +170,7 @@ class ClaudeAdapterTest(unittest.TestCase):
                 recipient={
                     "id": "alpha-worker",
                     "runtime": "claude",
-                    "project_root": str(root),
+                    "project_root": str(root.resolve()),
                     "spawn": {
                         "command": "{claude_binary}",
                         "args": [sys.executable, "-c", "import time; time.sleep(30)"],

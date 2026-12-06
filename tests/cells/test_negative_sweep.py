@@ -453,7 +453,7 @@ class NegativeSweepTest(unittest.TestCase):
                 recipient={
                     "id": "alpha-worker",
                     "runtime": "claude",
-                    "project_root": str(root),
+                    "project_root": str(root.resolve()),
                     "spawn": {
                         "command": "{claude_binary}",
                         "args": [

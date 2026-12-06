@@ -513,6 +513,11 @@ class UpgradeCompatibilityTest(unittest.TestCase):
             "actor_id", "agent_comms_home", "claude_binary", "claude_settings", "codex_binary", "codex_home",
             "db_path", "mcp_command", "message_id", "project_root", "python", "worker_prompt",
         },
+        # 36 isolates Claude worker configuration at dispatch with the same placeholders.
+        36: {
+            "actor_id", "agent_comms_home", "claude_binary", "claude_settings", "codex_binary", "codex_home",
+            "db_path", "mcp_command", "message_id", "project_root", "python", "worker_prompt",
+        },
     }
 
     def test_spawn_placeholders_are_recorded_for_this_contract(self) -> None:
@@ -545,7 +550,11 @@ class UpgradeCompatibilityTest(unittest.TestCase):
     def test_a_server_loaded_before_the_claude_launch_checks_must_reconnect(self) -> None:
         from agent_comms import code_identity
 
-        for version, change in ((32, "before-shell-startup-pins"), (33, "before-exact-custody-path")):
+        for version, change in (
+            (32, "before-shell-startup-pins"),
+            (33, "before-exact-custody-path"),
+            (34, "before-worker-config-isolation"),
+        ):
             loaded_surface = {"agent_comms/adapters/claude.py": change}
             with (
                 self.subTest(version=version),
