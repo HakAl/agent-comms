@@ -491,8 +491,16 @@ class PushApprovalTest(unittest.TestCase):
         self.assertIn("guarded-push: refused: no matching push approval record", missing.stderr)
         self.assertEqual(self.git("for-each-ref", ref, cwd=origin), "")
 
+        self.records = self.root / "runtime" / "dispatch" / "push-approvals"
         record = self.write_push_record(key, approved_head=head, target_ref=ref, repo_identity=str(origin))
         relative_record = os.path.relpath(record, self.repo)
+        # Explicit records only need the signer trust repository.
+        env.pop("AGENT_COMMS_DB")
+        env["AGENT_COMMS_HOME"] = "relative"
+        invalid_home = push()
+        self.assertEqual(invalid_home.returncode, 1, invalid_home.stderr)
+        self.assertIn("guarded-push: refused: AGENT_COMMS_HOME", invalid_home.stderr)
+
         self.git("config", "receive.hideRefs", ref, cwd=origin)
         rejected = push("--record", relative_record)
         self.assertNotEqual(rejected.returncode, 0)
@@ -500,7 +508,8 @@ class PushApprovalTest(unittest.TestCase):
         self.assertEqual(self.git("for-each-ref", ref, cwd=origin), "")
 
         self.git("config", "--unset", "receive.hideRefs", cwd=origin)
-        approved = push("--record", relative_record)
+        env.update(AGENT_COMMS_HOME=str(self.root / "runtime"), AGENT_COMMS_DB=str(db))
+        approved = push()
         self.assertEqual(approved.returncode, 0, approved.stderr)
         self.assertEqual(self.git("rev-parse", ref, cwd=origin), head)
 

@@ -5,10 +5,12 @@ from pathlib import Path
 
 from ... import push_approval
 from ...review import ReviewError
+from ...schema import ValidationError
 from .._helpers import CommandStatus
 
 NAME = "guarded-push"
 NEEDS_STORE = False
+NEEDS_DB_PATH = False
 
 
 def register(subparsers) -> None:
@@ -22,6 +24,6 @@ def register(subparsers) -> None:
 def handle(_store, args) -> CommandStatus:
     try:
         return CommandStatus(push_approval.guarded_push(args.repo.resolve(), args.remote, args.ref, args.record))
-    except ReviewError as exc:
+    except (ReviewError, ValidationError) as exc:
         print(f"guarded-push: refused: {exc}", file=sys.stderr)
         return CommandStatus(1)

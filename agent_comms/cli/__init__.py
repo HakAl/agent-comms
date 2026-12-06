@@ -46,12 +46,12 @@ def run(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.db_arg_explicit = args.db is not None
     args.db_explicit = args.db_arg_explicit or bool(os.environ.get("AGENT_COMMS_DB"))
-    if args.db is None:
-        args.db = str(paths.db_path())
     try:
         module = COMMANDS.get(args.command)
         if module is None:
             raise AssertionError(args.command)
+        if args.db is None and getattr(module, "NEEDS_DB_PATH", True):
+            args.db = str(paths.db_path())
         # Preflight runs BEFORE Store/Database construction so a credential or
         # CLI-mode refusal (e.g. the settlement surface) never has any filesystem
         # effect -- no parent directory, database file, schema, or sidecar is
