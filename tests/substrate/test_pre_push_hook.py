@@ -522,18 +522,35 @@ class HookUpgradeTest(HookFixture):
         lookalike.write_text("#!/bin/sh\n# someone's shared policy\n")
         legacy_link = os.readlink(self.installed)
         git_dir = str(self.work / ".git")
-        for name, value in (("GIT_DIR", git_dir), ("GIT_COMMON_DIR", git_dir)):
-            with self.subTest(exported=name):
+        # Settings under which Git would answer for this repository wherever it is asked.
+        claimed = (
+            {"GIT_DIR": git_dir},
+            {"GIT_COMMON_DIR": git_dir},
+            {"GIT_DIR": git_dir, "GIT_WORK_TREE": str(self.base / "their tools")},
+        )
+        for exported in claimed:
+            with self.subTest(refused_with=sorted(exported)):
                 self.installed.unlink()
                 self.installed.symlink_to(lookalike)
-                self.env[name] = value
 
+                self.env.update(exported)
                 result = self.make_hooks()
+                for name in exported:
+                    del self.env[name]
 
-                del self.env[name]
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("is a hook this project did not install", result.stderr)
                 self.assertEqual(os.readlink(self.installed), str(lookalike))
+        with self.subTest(upgraded_with="GIT_DIR"):
+            self.installed.unlink()
+            self.installed.symlink_to(legacy_link)
+
+            self.env["GIT_DIR"] = git_dir
+            result = self.make_hooks()
+            del self.env["GIT_DIR"]
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_installed_entry()
         for cdpath in (".", f".:{self.base}", str(self.base / "their tools")):
             with self.subTest(CDPATH=cdpath):
                 self.installed.unlink()
