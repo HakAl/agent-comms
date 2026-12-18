@@ -12,6 +12,7 @@ from __future__ import annotations
 import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_comms imports
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,23 +23,39 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK = REPO_ROOT / "scripts" / "hooks" / "pre-push"
 
 # Stand-ins for the two gates: each records its call and whatever it could
-# read from stdin, and hygiene fails while a file named fail-hygiene exists.
+# read from stdin. Hygiene fails once when a file named fail-hygiene exists
+# (it removes the file, so the next ref passes); lint fails while fail-lint does.
 STUB_MAKEFILE = """\
 hygiene:
 	@printf 'hygiene base=%s\\n' "$$GATES_BASE" >> "$(GATE_LOG)"
 	@cat >> "$(GATE_STDIN)"
-	@test ! -e fail-hygiene
+	@if test -e fail-hygiene; then rm fail-hygiene; exit 1; fi
 
 lint:
 	@printf 'lint\\n' >> "$(GATE_LOG)"
 	@cat >> "$(GATE_STDIN)"
+	@test ! -e fail-lint
 
 hooks:
 	hooks_dir="$$(git rev-parse --git-common-dir)/hooks"; mkdir -p "$$hooks_dir" \\
 	  && ln -sfn "$$(pwd)/scripts/hooks/pre-push" "$$hooks_dir/pre-push"
 """
 
-FAKE_RUFF = "#!/bin/sh\nprintf 'ruff\\n' >> \"$FAKE_RUFF_LOG\"\necho '[]'\n"
+# Reports no findings, or one while the file named by FAKE_RUFF_FINDING exists.
+FAKE_RUFF = """#!/bin/sh
+printf 'ruff\\n' >> "$FAKE_RUFF_LOG"
+if [ -e "$FAKE_RUFF_FINDING" ]; then
+  printf '[{"filename": "%s/notes.py", "code": "F401", "message": "unused", "location": {"row": 1}}]\\n' "$PWD"
+else
+  echo '[]'
+fi
+"""
+
+# A push started by a make that was given its own GATES_BASE.
+OUTER_MAKEFILE = """\
+push:
+	git -C "$(WORK)" push origin $(REFSPECS)
+"""
 
 
 @unittest.skipUnless(shutil.which("make") and shutil.which("git"), "make and git are needed on PATH")
@@ -66,8 +83,9 @@ class PrePushHookTest(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             "GATE_LOG": str(self.gate_log),
             "GATE_STDIN": str(self.gate_stdin),
-            "RUFF": str(ruff),
+            "RUFF": shlex.quote(str(ruff)),
             "FAKE_RUFF_LOG": str(self.ruff_log),
+            "FAKE_RUFF_FINDING": str(self.base / "ruff-finding"),
         }
 
     def build(self, *, real_gates: bool) -> None:
@@ -102,6 +120,16 @@ class PrePushHookTest(unittest.TestCase):
         return subprocess.run(
             ["git", "-C", str(self.work), "push", "origin", *refspecs],
             env=self.env, capture_output=True, text=True, check=False, timeout=120,
+        )
+
+    def push_from_make(self, *refspecs: str, gates_base: str) -> subprocess.CompletedProcess[str]:
+        """The same push, from a recipe of a make run with ``GATES_BASE=<gates_base>``."""
+        outer = self.base / "outer.mk"
+        outer.write_text(OUTER_MAKEFILE)
+        return subprocess.run(
+            ["make", "-f", str(outer), "push", f"WORK={self.work}", f"REFSPECS={' '.join(refspecs)}",
+             f"GATES_BASE={gates_base}"],
+            cwd=self.base, env=self.env, capture_output=True, text=True, check=False, timeout=120,
         )
 
     def commit(self, name: str, text: str) -> str:
@@ -149,6 +177,62 @@ class PrePushHookTest(unittest.TestCase):
         # Lint runs only after every ref passed hygiene.
         self.assertEqual(self.lines(self.ruff_log), [])
 
+    def test_the_installed_hook_refuses_a_push_the_real_lint_gate_fails(self) -> None:
+        self.build(real_gates=True)
+        self.assertEqual(self.push("main").returncode, 0)
+        before = self.remote_refs()
+        self.commit("notes.py", "import os\n")
+        (self.base / "ruff-finding").write_text("")
+
+        result = self.push("main")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL lint: 1 ruff finding(s)", result.stdout + result.stderr)
+        self.assertIn("notes.py:1: F401", result.stdout + result.stderr)
+        self.assertIn("FAIL pre-push: refused", result.stderr)
+        self.assertEqual(self.remote_refs(), before)
+
+    def test_a_base_inherited_from_an_outer_make_does_not_hide_the_pushed_commits(self) -> None:
+        self.build(real_gates=True)
+        self.assertEqual(self.push("main").returncode, 0)
+        before = self.remote_refs()
+        # Only the commit message is at fault, so only the commit scan can
+        # refuse it; with GATES_BASE=HEAD that scan would cover nothing.
+        (self.work / "notes.txt").write_text("notes\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "notes from " + "somebody@" + "gmail.com")
+
+        result = self.push_from_make("main", gates_base="HEAD")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL commits", result.stdout + result.stderr)
+        self.assertIn("FAIL pre-push: refused", result.stderr)
+        self.assertEqual(self.remote_refs(), before)
+
+    def test_an_outer_make_does_not_replace_the_per_ref_base(self) -> None:
+        self.build(real_gates=False)
+        first = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.push("HEAD:refs/heads/a").returncode, 0)
+        self.gate_log.unlink()
+        second = self.commit("more.txt", "more\n")
+
+        result = self.push_from_make("HEAD:refs/heads/a", gates_base="HEAD")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines(self.gate_log), [f"hygiene base={first}", "lint"])
+        self.assertEqual(self.remote_refs(), {"refs/heads/a": second})
+
+    def test_a_failing_lint_stand_in_refuses_the_push(self) -> None:
+        self.build(real_gates=False)
+        (self.work / "fail-lint").write_text("")
+
+        result = self.push("HEAD:refs/heads/a")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL pre-push: refused", result.stderr)
+        self.assertEqual(self.lines(self.gate_log), ["hygiene base=", "lint"])
+        self.assertEqual(self.remote_refs(), {})
+
     def test_each_pushed_branch_is_scanned_from_its_own_remote_commit_and_lint_runs_once(self) -> None:
         self.build(real_gates=False)
         first = self.git("rev-parse", "HEAD")
@@ -189,6 +273,9 @@ class PrePushHookTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAIL pre-push: refused", result.stderr)
         self.assertEqual(self.remote_refs(), before)
+        # The first ref failed and the second passed: both ran, the failure
+        # stood, and lint did not run.
+        self.assertFalse((self.work / "fail-hygiene").exists())
         self.assertEqual(len(self.lines(self.gate_log)), 2)
         self.assertNotIn("lint", self.lines(self.gate_log))
 

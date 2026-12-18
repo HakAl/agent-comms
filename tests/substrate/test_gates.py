@@ -471,6 +471,42 @@ class PreverifyScriptTests(unittest.TestCase):
         self.assertIn("GATES_BASE=no-such-ref does not resolve", result.stderr)
         self.assertFalse((self.repo / "local" / "preverify").exists())
 
+    def test_the_clone_gates_get_the_resolved_base_not_the_name_make_was_given(self) -> None:
+        # `base` names a commit here and nothing in the clone. The gates in
+        # the clone are stand-ins that write down what they were given.
+        log = Path(self.temp.name) / "gate.log"
+        (self.repo / "Makefile").write_text(
+            "preverify:\n\tsh tests/gates/preverify.sh\n"
+            "hygiene:\n\t@printf 'hygiene base=%s private=%s\\n' \"$$GATES_BASE\" \"$$GATES_PRIVATE_DIR\" >> \"$(GATE_LOG)\"\n"
+            "lint:\n\t@printf 'lint\\n' >> \"$(GATE_LOG)\"\n"
+        )
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "stand-in gates")
+        base_sha = git(self.repo, "rev-parse", "HEAD").strip()
+        git(self.repo, "branch", "base")
+        (self.repo / "more.txt").write_text("more\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "more")
+
+        result = subprocess.run(
+            ["make", "preverify", "GATES_BASE=base"],
+            cwd=self.repo,
+            env={
+                "PATH": os.environ.get("PATH", ""), "HOME": os.environ["HOME"],
+                "PREVERIFY_PYTHONS": " ", "GATE_LOG": str(log),
+            },
+            capture_output=True, text=True, check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"commit range base base ({base_sha})", result.stdout)
+        lint_line, hygiene_line = log.read_text().splitlines()
+        self.assertEqual(lint_line, "lint")
+        base_field, _, private_dir = hygiene_line.partition(" private=")
+        self.assertEqual(base_field, f"hygiene base={base_sha}")
+        # The private lists are this checkout's, not the clone's.
+        self.assertEqual(os.path.realpath(private_dir), os.path.realpath(self.repo / "local" / "gates"))
+
     def test_unknown_argument_is_a_usage_error(self) -> None:
         result = self.preverify("--bogus")
         self.assertEqual(result.returncode, 2)
@@ -628,7 +664,7 @@ class LintGateTests(unittest.TestCase):
         )
         ruff.chmod(0o755)
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {self.lint.RUFF_ENV: str(ruff)}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, {self.lint.RUFF_ENV: shlex.quote(str(ruff))}), contextlib.redirect_stdout(out):
             code = self.lint.main(["--repo", str(self.repo)])
         return code, out.getvalue()
 
