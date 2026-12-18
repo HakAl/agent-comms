@@ -35,7 +35,7 @@ Switches (environment variables):
     guard refuses it unless every test target on the command line is under
     ``tests/cells``, so the substrate suite can never run against a real home.
 ``AGENT_COMMS_TEST_CERT=1``
-    Certification mode, run by ``scripts/certify.py``. Isolation stays on;
+    Certification mode, run by ``release/certify.py``. Isolation stays on;
     the guard refuses it unless every test target is under ``tests/cells``
     and creates both scratch directories under a base short enough for a
     control socket under ``<scratch home>/.agent-comms/run/s``. The cert

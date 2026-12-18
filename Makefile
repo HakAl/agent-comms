@@ -1,4 +1,4 @@
-.PHONY: help gate hygiene lint lint-baseline test preverify install-smoke claude-seat service-live hooks certify
+.PHONY: help gate hygiene lint lint-baseline test preverify install-smoke claude-seat service-live hooks certify release-build release-publish release-verify
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
 
@@ -9,6 +9,9 @@ PREVERIFY_ARGS ?=
 # Runtime for `make certify`, and extra arguments such as --force or --cert-home DIR.
 RUNTIME ?=
 CERTIFY_ARGS ?=
+# Version for the release targets (no leading v), and DRAFT=1 for a draft release.
+VERSION ?=
+DRAFT ?=
 
 help:
 	@printf '%s\n' \
@@ -24,7 +27,10 @@ help:
 		'  make service-live   Not in the gate: install, restart, stop, start and uninstall the monitor as a real user service under a throwaway runtime root' \
 		'  make hooks          Install the pre-push hook (hygiene and lint before any push) into .git/hooks' \
 		'  make certify        Certify the installed runtime and update its pin (RUNTIME=codex or claude); runs its login-backed cells isolated' \
-		'Variables: PYTHON=3.11 (make test), RUNTIME=codex|claude CERTIFY_ARGS=--force (make certify), PREVERIFY_ARGS=--allow-dirty, GATES_BASE=<ref>, GATES_PRIVATE_DIR=<dir>, INSTALL_SMOKE_SOURCE=worktree, INSTALL_SMOKE_KEEP=1, CLAUDE_SEAT_SCRATCH=<dir>'
+		'  make release-build  Export the tag v$$VERSION, build its wheel and sdist under local/release/, record the digests (VERSION=x.y.z)' \
+		'  make release-publish  Create the GitHub release of that tag from the recorded build and notes.md (VERSION=x.y.z, DRAFT=1 for a draft)' \
+		'  make release-verify Download the published wheel and compare its digest with the build record (VERSION=x.y.z)' \
+		'Variables: PYTHON=3.11 (make test), RUNTIME=codex|claude CERTIFY_ARGS=--force (make certify; a relative --cert-home, --bundle or --binary is under the checkout root), VERSION=x.y.z DRAFT=1 (release targets), PREVERIFY_ARGS=--allow-dirty, GATES_BASE=<ref>, GATES_PRIVATE_DIR=<dir>, INSTALL_SMOKE_SOURCE=worktree, INSTALL_SMOKE_KEEP=1, CLAUDE_SEAT_SCRATCH=<dir>'
 
 gate: hygiene lint test preverify install-smoke
 
@@ -59,4 +65,18 @@ hooks:
 
 certify:
 	@test -n "$(RUNTIME)" || { echo "usage: make certify RUNTIME=codex|claude [CERTIFY_ARGS=--force]"; exit 2; }
-	uv run $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test python scripts/certify.py --runtime $(RUNTIME) $(CERTIFY_ARGS)
+	@unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV UV_WORKING_DIR PYTHONPATH PYTHONHOME PYTHONSAFEPATH; \
+	  uv run --project "$(CURDIR)" $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test \
+	    python -I "$(CURDIR)/release/certify.py" --runtime $(RUNTIME) $(CERTIFY_ARGS)
+
+release-build release-verify:
+	@test -n "$(VERSION)" || { echo "usage: make $@ VERSION=<version>" >&2; exit 2; }
+	@sh "$(CURDIR)/release/release.sh" $(@:release-%=%) "$(VERSION)"
+
+release-publish:
+	@test -n "$(VERSION)" || { echo "usage: make $@ VERSION=<version> [DRAFT=1]" >&2; exit 2; }
+	@case "$(DRAFT)" in \
+	  "") sh "$(CURDIR)/release/release.sh" publish "$(VERSION)" ;; \
+	  1) sh "$(CURDIR)/release/release.sh" publish "$(VERSION)" --draft ;; \
+	  *) echo "usage: make $@ VERSION=<version> [DRAFT=1]" >&2; exit 2 ;; \
+	esac

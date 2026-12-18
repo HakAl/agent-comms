@@ -32,6 +32,16 @@ switch. Steps:
    run) is restored at the next start, so an uncertified pin never stays;
 7. write a record under ``local/certifications/`` and print the diff to commit.
 
+Run it through Make, from any directory (``make -C <checkout> certify ...``):
+the recipe starts this file by its absolute path under ``python -I`` in the
+checkout's own uv environment. Before anything else the driver checks that
+``agent_comms`` would be imported from this checkout and refuses when the
+environment's install points somewhere else. A relative ``--cert-home``,
+``--bundle`` or ``--binary`` is taken from the checkout root, not from the
+caller's directory. The cell runner and both digest checks start with the
+same interpreter, the checkout as their directory, and no ``PYTHONPATH``,
+``PYTHONHOME`` or ``PYTHONSAFEPATH``.
+
 One run at a time: ``local/certifications/certify.lock`` is held from before
 any recovery to the end, so a second run is refused instead of taking the
 first run's live journal for an abandoned one. The journal is flushed to
@@ -51,6 +61,7 @@ import base64
 import contextlib
 import datetime as _dt
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -97,6 +108,10 @@ SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
 
 DIGEST_RE = re.compile(r'(CONTRACT_SURFACE_DIGEST = \(\n\s*")([0-9a-f]{64})("\n\))')
 
+# Dropped from every child's environment: the children import the checkout
+# from their working directory, and these would redirect or forbid that.
+PYTHON_OVERRIDES = ("PYTHONPATH", "PYTHONHOME", "PYTHONSAFEPATH")
+
 CellRunner = Callable[[list[str]], dict]
 
 
@@ -117,10 +132,45 @@ class Outcome:
     drift: list[dict] = field(default_factory=list)
 
 
+def require_checkout_package(repo: Path) -> None:
+    """Refuse unless ``import agent_comms`` would load ``repo``'s package.
+
+    Only the import system is asked where the package is; nothing of it runs.
+    """
+    expected = Path(os.path.realpath(repo / "agent_comms"))
+    try:
+        spec = importlib.util.find_spec("agent_comms")
+    except (ImportError, ValueError):
+        spec = None
+    found = [Path(os.path.realpath(location)) for location in (spec.submodule_search_locations or [])] if spec else []
+    if found == [expected]:
+        return
+    where = ", ".join(str(path) for path in found) or "nowhere"
+    raise Refused(
+        f"this interpreter ({sys.executable}) would import agent_comms from {where}, not from {expected}; "
+        f"run certification as: make -C {repo} certify RUNTIME=<runtime>. If that is how it was run, "
+        f"the checkout's environment holds a stale install: remove {repo / '.venv'} and run it again"
+    )
+
+
+def checkout_path(repo: Path, path: Path | None) -> Path | None:
+    """A path given on the command line; a relative one is under the checkout root."""
+    if path is None:
+        return None
+    path = path.expanduser()
+    return path if path.is_absolute() else repo / path
+
+
+def child_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment for a child interpreter: the caller's, without the Python overrides."""
+    env = dict(os.environ if base is None else base)
+    for name in PYTHON_OVERRIDES:
+        env.pop(name, None)
+    return env
+
+
 def _agent_comms():
-    """Import the package from this checkout (the script runs from scripts/)."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
+    """The checkout's package, which :func:`require_checkout_package` vouched for."""
     from agent_comms import custody
 
     return custody
@@ -592,7 +642,7 @@ def subprocess_cell_runner(runtime: str, repo: Path, cert_home: Path, record_dir
         record_dir.mkdir(parents=True, exist_ok=True)
         result_path = record_dir / "last-run.json"
         result_path.unlink(missing_ok=True)
-        env = runner_env(runtime, dict(os.environ), cert_home, cert_custody, result_path)
+        env = runner_env(runtime, child_env(), cert_home, cert_custody, result_path)
         print(f"certify: running {' '.join(targets)}", file=sys.stderr, flush=True)
         completed = subprocess.run(
             [sys.executable, "-m", "tests.cells.certify_run", *targets], cwd=repo, env=env, check=False
@@ -610,7 +660,7 @@ def fresh_digest_check(repo: Path) -> Callable[[], bool]:
             "import sys\nfrom agent_comms import code_identity as c\n"
             "sys.exit(0 if c.contract_surface_digest() == c.CONTRACT_SURFACE_DIGEST else 1)\n"
         )
-        return subprocess.run([sys.executable, "-c", code], cwd=repo, check=False).returncode == 0
+        return subprocess.run([sys.executable, "-c", code], cwd=repo, env=child_env(), check=False).returncode == 0
 
     return check
 
@@ -619,7 +669,7 @@ def fresh_digest(repo: Path) -> Callable[[], str]:
     def compute() -> str:
         code = "from agent_comms import code_identity as c\nprint(c.contract_surface_digest())\n"
         result = subprocess.run(
-            [sys.executable, "-c", code], cwd=repo, text=True, capture_output=True, check=True
+            [sys.executable, "-c", code], cwd=repo, env=child_env(), text=True, capture_output=True, check=True
         )
         return result.stdout.strip()
 
@@ -663,11 +713,14 @@ def write_record(repo: Path, outcome: Outcome, cert_home: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runtime", required=True)
-    parser.add_argument("--cert-home", type=Path, default=None, help="cert login directory; default: <runtime root>/<runtime>-cert-home")
-    parser.add_argument("--bundle", type=Path, default=None, help="native Codex bundle (holding bin/codex); default: the one behind codex on PATH")
-    parser.add_argument("--binary", type=Path, default=None, help="Claude binary; default: the file behind claude on PATH")
+    parser.add_argument("--cert-home", type=Path, default=None, help="cert login directory, relative to the checkout root unless absolute; default: <runtime root>/<runtime>-cert-home")
+    parser.add_argument("--bundle", type=Path, default=None, help="native Codex bundle (holding bin/codex), relative to the checkout root unless absolute; default: the one behind codex on PATH")
+    parser.add_argument("--binary", type=Path, default=None, help="Claude binary, relative to the checkout root unless absolute; default: the file behind claude on PATH")
     parser.add_argument("--force", action="store_true", help="certify even when the pin already matches")
     args = parser.parse_args(argv)
+    args.cert_home = checkout_path(REPO_ROOT, args.cert_home)
+    args.bundle = checkout_path(REPO_ROOT, args.bundle)
+    args.binary = checkout_path(REPO_ROOT, args.binary)
 
     # SIGTERM unwinds like an interrupt so the restore in certify() runs.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -735,5 +788,15 @@ def run(args: argparse.Namespace, repo: Path) -> int:
     return 0
 
 
+def cli() -> int:
+    """The command: nothing is read or written until the package origin is checked."""
+    try:
+        require_checkout_package(REPO_ROOT)
+    except Refused as exc:
+        print(f"certify: REFUSED: {exc}", file=sys.stderr)
+        return 1
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

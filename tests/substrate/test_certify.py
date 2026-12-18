@@ -1,5 +1,5 @@
 """Automated certification: cert mode in the isolation guard, the cell
-runner's outcome records, and ``scripts/certify.py`` writing a pin only on a
+runner's outcome records, and ``release/certify.py`` writing a pin only on a
 full pass. Hermetic: no runtime login, fake cell reports."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_certify():
-    spec = importlib.util.spec_from_file_location("certify_script", str(REPO_ROOT / "scripts" / "certify.py"))
+    spec = importlib.util.spec_from_file_location("certify_script", str(REPO_ROOT / "release" / "certify.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

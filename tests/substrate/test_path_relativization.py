@@ -39,7 +39,7 @@ from tests import dispatch_cell_harness
 ROOT = Path(__file__).resolve().parents[2]
 # Operative code/config that must carry zero hardcoded absolute paths. Docs and
 # gitignored local/ may use example paths; they are not loaded at runtime.
-OPERATIVE_TREES = ["agent_comms", "scripts", "config", "tests", "pyproject.toml"]
+OPERATIVE_TREES = ["agent_comms", "scripts", "release", "config", "tests", "pyproject.toml"]
 # Built non-literally so this test file does not itself trip the gate it defines.
 HOME_ROOT_NEEDLE = "/" + "Users/"
 HUMAN_ID = "01M36YTJV9XBW95S6ZWV47C4RG"

@@ -2,9 +2,12 @@
 # Release: build the artifacts of a tagged version, publish them as the GitHub
 # release of that tag, and verify what GitHub serves.
 #
-#   sh scripts/release.sh build <version>            export the tag, build wheel + sdist, print digests
-#   sh scripts/release.sh publish <version> [--draft] gh release create v<version> with the artifacts and notes
-#   sh scripts/release.sh verify <version>           download the published wheel and compare its digest
+#   make release-build VERSION=<version>              export the tag, build wheel + sdist, print digests
+#   make release-publish VERSION=<version> [DRAFT=1]  gh release create v<version> with the artifacts and notes
+#   make release-verify VERSION=<version>             download the published wheel and compare its digest
+#
+# The Make targets are the interface; they run this file as
+# `sh release/release.sh build|publish|verify <version> [--draft]`.
 #
 # Everything lands under local/release/<version>/ (gitignored): src/ is the
 # `git archive` export of the tag (tracked files only, so the build never sees
@@ -22,7 +25,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: sh scripts/release.sh build|publish|verify <version> [--draft]" >&2; exit 2; }
+usage() { echo "usage: make release-build|release-publish|release-verify VERSION=<version> [DRAFT=1]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 command=$1; version=$2; shift 2
 tag="v$version"

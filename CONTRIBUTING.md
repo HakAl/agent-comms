@@ -208,6 +208,15 @@ make certify RUNTIME=codex
 make certify RUNTIME=claude
 ```
 
+The target works from any directory as `make -C <checkout> certify ...`. It
+runs `release/certify.py` in the checkout's own uv environment, whatever
+virtual environment or `PYTHONPATH` the calling shell has, and refuses
+before touching a pin or a login when that environment would import
+`agent_comms` from anywhere but this checkout. A relative `--cert-home`,
+`--bundle` or `--binary` in `CERTIFY_ARGS` is taken from the checkout root;
+give an absolute path for anything elsewhere. `make certify` is the
+interface: the earlier `python scripts/certify.py` is gone.
+
 An agent or a dispatch may run it; it needs no live-home switch. It needs a
 dedicated cert login at `<runtime root>/<runtime>-cert-home`, where the
 runtime root is `AGENT_COMMS_HOME` or else `~/.agent-comms`
@@ -312,15 +321,26 @@ A record is a frozen snapshot of one run, scrubbed of personal paths and
 account details. The docs checker does not parse it and a later doc change
 does not update it; the next release gets its own.
 
-The release itself is published with `scripts/release.sh`, which has three
-subcommands: `build <version>` exports the tag and builds the wheel and sdist
-under `local/release/<version>/`, recording the tag's commit and both digests
-in `build.txt`; `publish <version>` creates the GitHub release of that tag
-from those artifacts (refused unless they still match the build record) and
-the hand-written `local/release/<version>/notes.md` (which must state the
-wheel's sha256); and `verify <version>` downloads the served wheel and
-compares its digest. `tests/substrate/test_release_script.py` runs the script
-against a scratch repository with fake `gh`, `uv` and `shasum`.
+The release itself is published with three Make targets, each taking
+`VERSION=<version>` (no leading `v`): `make release-build` exports the tag
+and builds the wheel and sdist under `local/release/<version>/`, recording
+the tag's commit and both digests in `build.txt`; `make release-publish`
+creates the GitHub release of that tag from those artifacts (refused unless
+they still match the build record) and the hand-written
+`local/release/<version>/notes.md` (which must state the wheel's sha256),
+as a draft with `DRAFT=1`; and `make release-verify` downloads the served
+wheel and compares its digest. They run `release/release.sh`, which lives in
+the checkout and is not part of the wheel.
+`tests/substrate/test_release_script.py` runs the targets against a scratch
+repository with fake `gh`, `uv` and `shasum`.
+
+Private release automation written against the old path needs one edit per
+command: `sh scripts/release.sh build <version>` is now
+`make release-build VERSION=<version>`, `publish <version> [--draft]` is
+`make release-publish VERSION=<version> [DRAFT=1]`, and `verify <version>` is
+`make release-verify VERSION=<version>`. A permission rule or skill that
+names `scripts/release.sh` no longer matches anything. The saved release
+walkthroughs keep the commands that were run at the time.
 
 ## Useful failure reports
 

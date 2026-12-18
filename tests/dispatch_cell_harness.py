@@ -1643,7 +1643,7 @@ CLAUDE_CERT_TOKEN_NAME = "oauth-token"
 def claude_cert_env(root: Path) -> dict[str, str]:
     """The certification login for a Claude worker under ``root``, or ``{}``.
 
-    Only in cert mode (``scripts/certify.py``): the cert home's token as
+    Only in cert mode (``release/certify.py``): the cert home's token as
     ``CLAUDE_CODE_OAUTH_TOKEN`` and a fresh ``CLAUDE_CONFIG_DIR`` under
     ``root``, so the worker never writes into the cert home or reads a live
     login. Outside cert mode, or without a token, the worker keeps the
