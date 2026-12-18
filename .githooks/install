@@ -8,33 +8,46 @@
 # directory are left alone, and a pre-push file or link that is not ours is not
 # overwritten.
 set -eu
+# A caller's CDPATH would make the cd commands below search and print.
+unset CDPATH
 cd "$(dirname "$0")/.."
 marker="agent-comms pre-push entry"
-hooks_dir="$(git rev-parse --git-common-dir)/hooks"
+common_dir=$(git rev-parse --git-common-dir)
+hooks_dir="$common_dir/hooks"
 target="$hooks_dir/pre-push"
 mkdir -p "$hooks_dir"
 
-# The repository a directory belongs to, as the real path of its common Git
-# directory; empty when it belongs to none.
-repository_of() {
-  (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || true
+# For a directory that is scripts/hooks at the top of a worktree, the real
+# path of that worktree's common Git directory; otherwise nothing. Git finds
+# the repository from the directory alone: a caller's GIT_DIR does not answer
+# for it.
+old_hook_repository() {
+  (
+    unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_PREFIX
+    cd "$1" 2>/dev/null || exit 0
+    [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || exit 0
+    [ "$(git rev-parse --show-prefix 2>/dev/null)" = scripts/hooks/ ] || exit 0
+    dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+    [ -n "$dir" ] && cd "$dir" 2>/dev/null && pwd -P
+  ) || true
 }
 
 ours=no
 if [ -L "$target" ]; then
   # The link an earlier `make hooks` made is the absolute path of
-  # scripts/hooks/pre-push in a checkout of this repository. It is ours when
-  # that checkout is gone, or when the file is still there in a worktree of
-  # this repository. Any other link is someone else's and is not read through:
-  # the same path shape elsewhere, a directory, or a link to a copy of our file.
+  # scripts/hooks/pre-push at the top of a checkout of this repository. It is
+  # ours when that checkout is gone, or when the file is still there at the
+  # top of a worktree of this repository. Any other link is someone else's and
+  # is not read through: the same path shape elsewhere or deeper in a
+  # checkout, a directory, or a link to a copy of our file.
   link=$(readlink "$target")
   case "$link" in
     /*/scripts/hooks/pre-push)
       if [ ! -e "$link" ] && [ ! -L "$link" ]; then
         ours=yes
       elif [ -f "$link" ] && [ ! -L "$link" ]; then
-        here=$(repository_of .)
-        [ -n "$here" ] && [ "$(repository_of "$(dirname "$link")")" = "$here" ] && ours=yes
+        here=$(cd "$common_dir" && pwd -P)
+        [ "$(old_hook_repository "$(dirname "$link")")" = "$here" ] && ours=yes
       fi
       ;;
   esac

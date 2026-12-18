@@ -474,7 +474,11 @@ class HookUpgradeTest(HookFixture):
         lookalike = self.base / "their tools" / "scripts" / "hooks" / "pre-push"
         other_repo = self.base / "other repo"
         in_other_repo = other_repo / "scripts" / "hooks" / "pre-push"
-        for path in (foreign, lookalike, in_other_repo):
+        # Inside this repository, but not the old hook's place at a worktree's top.
+        nested = self.work / "local" / "shared policy" / "scripts" / "hooks" / "pre-push"
+        in_git_dir = self.work / ".git" / "scripts" / "hooks" / "pre-push"
+        files = (foreign, lookalike, in_other_repo, nested, in_git_dir)
+        for path in files:
             path.parent.mkdir(parents=True)
             path.write_text(policy)
             path.chmod(0o755)
@@ -488,6 +492,8 @@ class HookUpgradeTest(HookFixture):
             "a file at a path shaped like the old hook's": lookalike,
             "such a file in another repository": in_other_repo,
             "a directory at such a path": lookalike_dir,
+            "such a file deeper in this repository": nested,
+            "such a file in this repository's Git directory": in_git_dir,
             # Ours by content, but the link is theirs: it is not read through.
             "this project's entry": self.work / ".githooks" / "dispatch-pre-push",
         }
@@ -503,12 +509,42 @@ class HookUpgradeTest(HookFixture):
                 self.assertIn("is a hook this project did not install", result.stderr)
                 self.assertTrue(self.installed.is_symlink())
                 self.assertEqual(os.readlink(self.installed), str(target))
-                for path in (foreign, lookalike, in_other_repo):
+                for path in files:
                     self.assertEqual(path.read_text(), policy)
                 # Nothing was staged, moved into a linked directory, or left behind.
                 self.assertEqual(
                     sorted(str(path) for path in self.base.rglob("*") if ".git/objects" not in str(path)), before
                 )
+
+    def test_the_callers_git_and_cd_settings_do_not_change_whose_hook_it_is(self) -> None:
+        lookalike = self.base / "their tools" / "scripts" / "hooks" / "pre-push"
+        lookalike.parent.mkdir(parents=True)
+        lookalike.write_text("#!/bin/sh\n# someone's shared policy\n")
+        legacy_link = os.readlink(self.installed)
+        git_dir = str(self.work / ".git")
+        for name, value in (("GIT_DIR", git_dir), ("GIT_COMMON_DIR", git_dir)):
+            with self.subTest(exported=name):
+                self.installed.unlink()
+                self.installed.symlink_to(lookalike)
+                self.env[name] = value
+
+                result = self.make_hooks()
+
+                del self.env[name]
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("is a hook this project did not install", result.stderr)
+                self.assertEqual(os.readlink(self.installed), str(lookalike))
+        for cdpath in (".", f".:{self.base}", str(self.base / "their tools")):
+            with self.subTest(CDPATH=cdpath):
+                self.installed.unlink()
+                self.installed.symlink_to(legacy_link)
+                self.env["CDPATH"] = cdpath
+
+                result = self.make_hooks()
+
+                del self.env["CDPATH"]
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_installed_entry()
 
     def test_the_symlink_of_a_checkout_that_is_gone_is_replaced(self) -> None:
         self.installed.unlink()
