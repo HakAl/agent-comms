@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -471,6 +472,7 @@ class PreverifyScriptTests(unittest.TestCase):
         self.assertIn("GATES_BASE=no-such-ref does not resolve", result.stderr)
         self.assertFalse((self.repo / "local" / "preverify").exists())
 
+    @unittest.skipUnless(shutil.which("make"), "make is not on PATH")
     def test_the_clone_gates_get_the_resolved_base_not_the_name_make_was_given(self) -> None:
         # `base` names a commit here and nothing in the clone. The gates in
         # the clone are stand-ins that write down what they were given.
