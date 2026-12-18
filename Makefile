@@ -66,12 +66,16 @@ hooks:
 certify:
 	@test -n "$(RUNTIME)" || { echo "usage: make certify RUNTIME=codex|claude [CERTIFY_ARGS=--force]"; exit 2; }
 	@unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV UV_WORKING_DIR PYTHONPATH PYTHONHOME PYTHONSAFEPATH; \
-	  uv run --project "$(CURDIR)" $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test \
-	    python -I "$(CURDIR)/release/certify.py" --runtime $(RUNTIME) $(CERTIFY_ARGS)
+	  uv run --project "$(CURDIR)" $(if $(PYTHON),--python "$(PYTHON)",) --frozen --extra test \
+	    python -I "$(CURDIR)/release/certify.py" --runtime "$(RUNTIME)" $(CERTIFY_ARGS)
 
-release-build release-verify:
+release-build:
 	@test -n "$(VERSION)" || { echo "usage: make $@ VERSION=<version>" >&2; exit 2; }
-	@sh "$(CURDIR)/release/release.sh" $(@:release-%=%) "$(VERSION)"
+	@sh "$(CURDIR)/release/release.sh" build "$(VERSION)"
+
+release-verify:
+	@test -n "$(VERSION)" || { echo "usage: make $@ VERSION=<version>" >&2; exit 2; }
+	@sh "$(CURDIR)/release/release.sh" verify "$(VERSION)"
 
 release-publish:
 	@test -n "$(VERSION)" || { echo "usage: make $@ VERSION=<version> [DRAFT=1]" >&2; exit 2; }

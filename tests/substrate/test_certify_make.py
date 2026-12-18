@@ -69,9 +69,11 @@ PACKAGE = {
             record = {{
                 "role": role,
                 "executable": sys.executable,
-                "package": os.path.dirname(os.path.abspath(__file__)),
+                "package": os.path.dirname(os.path.realpath(__file__)),
                 "cwd": os.getcwd(),
                 "isolated": sys.flags.isolated,
+                "safe_path": sys.flags.safe_path,
+                "path0": sys.path[0],
                 "stdout_is_pipe": stat.S_ISFIFO(os.fstat(1).st_mode),
                 "env": {{name: os.environ.get(name) for name in {PYTHON_OVERRIDES!r}}},
             }}
@@ -209,12 +211,20 @@ class MakeCertifyTest(unittest.TestCase):
         self.python = self.environment("prepared", self.checkout)
 
     def environment(self, name: str, installed_from: Path | None) -> Path:
-        """A virtual environment whose ``agent_comms`` comes from ``installed_from``."""
+        """A virtual environment whose ``agent_comms`` comes from ``installed_from``.
+
+        Like the project's editable install, it exposes that one package and
+        nothing else of the checkout: ``tests`` is importable only from the
+        working directory.
+        """
         root = self.base / "envs" / name
         venv.create(root, with_pip=False, symlinks=True)
         if installed_from is not None:
+            editable = root / "editable"
+            editable.mkdir()
+            (editable / "agent_comms").symlink_to(installed_from / "agent_comms", target_is_directory=True)
             (site_packages,) = root.glob("lib/python*/site-packages")
-            (site_packages / "editable-agent-comms.pth").write_text(f"{installed_from}\n")
+            (site_packages / "editable-agent-comms.pth").write_text(f"{editable}\n")
         return root / "bin" / "python"
 
     def env(self, python: Path, **extra: str) -> dict[str, str]:
@@ -289,6 +299,15 @@ class MakeCertifyTest(unittest.TestCase):
                 self.assertEqual(record["package"], str(self.checkout / "agent_comms"))
         self.assertFalse(self.shadow_marker.exists(), "the shadow package was imported")
 
+    def assert_children_import_from_the_checkout(self, records: list[dict]) -> None:
+        """Each child runs in the checkout and takes its imports from there."""
+        for record in records:
+            with self.subTest(role=record["role"]):
+                self.assertEqual(record["cwd"], str(self.checkout))
+                self.assertEqual(record["env"], dict.fromkeys(PYTHON_OVERRIDES))
+                self.assertEqual((record["isolated"], record["safe_path"]), (0, False))
+                self.assertIn(record["path0"], ("", str(self.checkout)))
+
     def test_make_from_another_directory_certifies_the_checkout(self) -> None:
         result = self.make(
             "RUNTIME=codex", "CERTIFY_ARGS=--cert-home certs/codex --bundle bundles/codex", **self.hostile()
@@ -318,9 +337,7 @@ class MakeCertifyTest(unittest.TestCase):
         self.assertEqual(parent[0]["isolated"], 1)
         # The digest is computed once (its output captured) and checked twice.
         self.assertEqual(sorted(record["stdout_is_pipe"] for record in digests), [False, False, True])
-        for record in [*cells, *digests]:
-            self.assertEqual(record["cwd"], str(self.checkout))
-            self.assertEqual(record["env"], dict.fromkeys(PYTHON_OVERRIDES))
+        self.assert_children_import_from_the_checkout([*cells, *digests])
         for record in cells:
             self.assertEqual(record["pinned"][PLATFORM]["version"], "9.9.9")
             self.assertTrue(record["journal"])
@@ -346,14 +363,14 @@ class MakeCertifyTest(unittest.TestCase):
         cert_home = _cert_home(self.elsewhere / "other cert")
 
         result = self.make(
-            "RUNTIME=codex", "PYTHON=3.99", f'CERTIFY_ARGS=--cert-home "{cert_home}" --bundle "{bundle}"'
+            "RUNTIME=codex", "PYTHON=/opt/py thon/3.99", f'CERTIFY_ARGS=--cert-home "{cert_home}" --bundle "{bundle}"'
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.uv_calls("arg"),
             [
-                "run", "--project", str(self.checkout), "--python", "3.99", "--frozen", "--extra", "test",
+                "run", "--project", str(self.checkout), "--python", "/opt/py thon/3.99", "--frozen", "--extra", "test",
                 "python", "-I", str(self.checkout / "release" / "certify.py"),
                 "--runtime", "codex", "--cert-home", str(cert_home), "--bundle", str(bundle),
             ],
@@ -377,6 +394,8 @@ class MakeCertifyTest(unittest.TestCase):
     def test_an_install_from_elsewhere_is_refused_before_anything_is_touched(self) -> None:
         stale = self.base / "old checkout"
         shutil.copytree(self.checkout / "agent_comms", stale / "agent_comms")
+        stale_ran = self.base / "stale-ran"
+        (stale / "agent_comms" / "__init__.py").write_text(f"open({str(stale_ran)!r}, 'a').write('ran\\n')\n")
         cases = {
             "stale": (self.environment("stale", stale), str(stale / "agent_comms")),
             "none": (self.environment("bare", None), "nowhere"),
@@ -397,6 +416,7 @@ class MakeCertifyTest(unittest.TestCase):
                 # Refused before the lock, the journal, the cert home or any package code.
                 self.assertFalse((self.checkout / "local").exists())
                 self.assertFalse(self.trace_path.exists())
+                self.assertFalse(stale_ran.exists(), "the stale package was imported")
                 self.assert_untouched()
 
     def test_the_driver_itself_ignores_python_overrides_and_keeps_them_from_its_children(self) -> None:
@@ -419,9 +439,7 @@ class MakeCertifyTest(unittest.TestCase):
         parent, cells, digests = self.trace("parent"), self.trace("cells"), self.trace("digest")
         self.assertEqual((len(parent), len(cells), len(digests)), (1, 2, 3))
         self.assert_ran_from_the_checkout([*parent, *cells, *digests], self.python)
-        for record in [*cells, *digests]:
-            self.assertEqual(record["cwd"], str(self.checkout))
-            self.assertEqual(record["env"], dict.fromkeys(PYTHON_OVERRIDES))
+        self.assert_children_import_from_the_checkout([*cells, *digests])
         self.assertEqual(self.pinned()[PLATFORM]["version"], "9.9.9")
         self.assertEqual(self.record("9.9.9")["cert_home"], str(self.checkout / "certs" / "codex"))
 

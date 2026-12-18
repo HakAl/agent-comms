@@ -724,6 +724,8 @@ class MakefileTests(unittest.TestCase):
         self.assertIn('python -I "$(CURDIR)/release/certify.py"', text)
         self.assertIn('sh "$(CURDIR)/release/release.sh"', text)
         self.assertNotIn("scripts/certify.py", text)
+        for target in ("release-build", "release-publish", "release-verify"):
+            self.assertRegex(text, rf"(?m)^{target}:", f"target {target} needs a rule of its own")
         self.assertNotIn("scripts/release.sh", text)
         for name in ("certify.py", "release.sh"):
             self.assertTrue((REPO_ROOT / "release" / name).is_file(), name)

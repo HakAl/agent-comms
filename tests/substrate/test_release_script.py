@@ -14,6 +14,7 @@ from __future__ import annotations
 import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_comms imports
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -68,6 +69,7 @@ def _write_executable(path: Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+@unittest.skipUnless(shutil.which("make"), "make is not on PATH")
 class ReleaseScriptTest(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()
