@@ -120,7 +120,8 @@ each push, runs `.githooks/pre-push` from the worktree that is pushing. It
 names no checkout, so it keeps working when the worktree it was installed
 from is removed, and a worktree at a revision from before the hook moved
 runs that revision's `scripts/hooks/pre-push`. Other hooks in that directory
-are left alone, and a `pre-push` you put there yourself is not overwritten.
+are left alone, and a `pre-push` you put there yourself, as a file or a link,
+is not overwritten.
 
 If your clone already had the hook, run `make hooks` once more after pulling
 this change. Earlier versions installed a symlink to `scripts/hooks/pre-push`

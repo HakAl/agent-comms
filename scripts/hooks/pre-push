@@ -1,6 +1,24 @@
 #!/bin/sh
-# The pre-push gate moved to .githooks/pre-push. This file stays for one
-# release so a hook installed before the move (a symlink to this path, or a
-# core.hooksPath dispatcher that names it) keeps working. Run `make hooks`
-# once to install the entry that no longer depends on it.
-exec "$(git rev-parse --show-toplevel)/.githooks/pre-push" "$@"
+# agent-comms pre-push forwarder. The gate moved to .githooks/pre-push. This
+# file stays for one release so a hook installed before the move (a symlink to
+# this path, or a core.hooksPath dispatcher that names it) keeps working. Run
+# `make hooks` once to install the entry that no longer depends on it.
+#
+# It runs the pushing worktree's hook. A worktree at a revision from before
+# the move has the gate itself at this path and nothing under .githooks; a
+# copy of this forwarder there is not a gate and is never run from here.
+top=$(git rev-parse --show-toplevel) || {
+  echo "FAIL pre-push: cannot find the pushing worktree; bypass with git push --no-verify" >&2
+  exit 1
+}
+hook="$top/.githooks/pre-push"
+if [ -f "$hook" ] && [ -x "$hook" ]; then
+  exec "$hook" "$@"
+fi
+hook="$top/scripts/hooks/pre-push"
+if [ -f "$hook" ] && [ -x "$hook" ] && ! grep -q "agent-comms pre-push forwarder" "$hook"; then
+  exec "$hook" "$@"
+fi
+echo "FAIL pre-push: $top has no executable .githooks/pre-push or scripts/hooks/pre-push gate," \
+  "so its gates cannot run; bypass with git push --no-verify" >&2
+exit 1

@@ -467,6 +467,59 @@ class HookUpgradeTest(HookFixture):
         self.assertIn("is a hook this project did not install", result.stderr)
         self.assertEqual(self.installed.read_text(), "#!/bin/sh\n# someone's own pre-push\n")
 
+    def test_a_symlink_to_a_hook_this_project_did_not_install_is_left_alone(self) -> None:
+        foreign = self.base / "shared policy" / "pre-push"
+        foreign.parent.mkdir()
+        foreign.write_text("#!/bin/sh\n# someone's shared policy\n")
+        foreign.chmod(0o755)
+        for target in (foreign, foreign.parent, self.base / "gone" / "pre-push"):
+            with self.subTest(target=target.name):
+                self.installed.unlink()
+                self.installed.symlink_to(target)
+
+                result = self.make_hooks()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("is a hook this project did not install", result.stderr)
+                self.assertTrue(self.installed.is_symlink())
+                self.assertEqual(os.readlink(self.installed), str(target))
+                self.assertEqual(foreign.read_text(), "#!/bin/sh\n# someone's shared policy\n")
+                self.assertEqual(sorted(path.name for path in foreign.parent.iterdir()), ["pre-push"])
+
+    def test_the_symlink_of_a_checkout_that_is_gone_is_replaced(self) -> None:
+        self.installed.unlink()
+        self.installed.symlink_to(self.base / "removed checkout" / "scripts" / "hooks" / "pre-push")
+
+        result = self.make_hooks()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed_entry()
+        self.assert_gated(self.work, "main")
+
+    def test_the_old_symlink_still_gates_a_worktree_from_before_the_move(self) -> None:
+        self.assertTrue(self.installed.is_symlink())
+        old = self.worktree("old", "legacy")
+        self.assertFalse((old / ".githooks").exists())
+
+        self.assert_gated(old, "old")
+
+    def test_the_forwarder_refuses_visibly_where_there_is_no_hook_to_run(self) -> None:
+        self.assertTrue(self.installed.is_symlink())
+        bare = self.worktree("bare", "nohook")
+        # A tree whose old path holds only the forwarder must not run itself forever.
+        broken = self.worktree("broken", "main")
+        (broken / ".githooks" / "pre-push").unlink()
+
+        for checkout in (bare, broken):
+            with self.subTest(checkout=checkout.name):
+                result = self.push(f"HEAD:refs/heads/{checkout.name}", cwd=checkout)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"FAIL pre-push: {checkout} has no executable .githooks/pre-push", result.stderr)
+                self.assertIn("git push --no-verify", result.stderr)
+                self.assertEqual(self.remote_refs(), {})
+                self.assertEqual(self.lines(self.gate_log), [])
+
     def test_installing_again_is_harmless_and_a_hooks_path_setting_is_pointed_out(self) -> None:
         first = self.make_hooks()
         self.assertEqual(first.returncode, 0, first.stderr)
