@@ -468,23 +468,47 @@ class HookUpgradeTest(HookFixture):
         self.assertEqual(self.installed.read_text(), "#!/bin/sh\n# someone's own pre-push\n")
 
     def test_a_symlink_to_a_hook_this_project_did_not_install_is_left_alone(self) -> None:
+        policy = "#!/bin/sh\n# someone's shared policy\n"
         foreign = self.base / "shared policy" / "pre-push"
-        foreign.parent.mkdir()
-        foreign.write_text("#!/bin/sh\n# someone's shared policy\n")
-        foreign.chmod(0o755)
-        for target in (foreign, foreign.parent, self.base / "gone" / "pre-push"):
-            with self.subTest(target=target.name):
+        # The same layout as this project's old hook, in a place that is not this repository.
+        lookalike = self.base / "their tools" / "scripts" / "hooks" / "pre-push"
+        other_repo = self.base / "other repo"
+        in_other_repo = other_repo / "scripts" / "hooks" / "pre-push"
+        for path in (foreign, lookalike, in_other_repo):
+            path.parent.mkdir(parents=True)
+            path.write_text(policy)
+            path.chmod(0o755)
+        subprocess.run(["git", "init", "-q", str(other_repo)], env=self.env, check=True)
+        lookalike_dir = self.base / "their dirs" / "scripts" / "hooks" / "pre-push"
+        lookalike_dir.mkdir(parents=True)
+        targets = {
+            "a file": foreign,
+            "a directory": foreign.parent,
+            "nothing, elsewhere": self.base / "gone" / "pre-push",
+            "a file at a path shaped like the old hook's": lookalike,
+            "such a file in another repository": in_other_repo,
+            "a directory at such a path": lookalike_dir,
+            # Ours by content, but the link is theirs: it is not read through.
+            "this project's entry": self.work / ".githooks" / "dispatch-pre-push",
+        }
+        before = sorted(str(path) for path in self.base.rglob("*") if ".git/objects" not in str(path))
+        for name, target in targets.items():
+            with self.subTest(link_to=name):
                 self.installed.unlink()
                 self.installed.symlink_to(target)
 
                 result = self.make_hooks()
 
-                self.assertNotEqual(result.returncode, 0)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("is a hook this project did not install", result.stderr)
                 self.assertTrue(self.installed.is_symlink())
                 self.assertEqual(os.readlink(self.installed), str(target))
-                self.assertEqual(foreign.read_text(), "#!/bin/sh\n# someone's shared policy\n")
-                self.assertEqual(sorted(path.name for path in foreign.parent.iterdir()), ["pre-push"])
+                for path in (foreign, lookalike, in_other_repo):
+                    self.assertEqual(path.read_text(), policy)
+                # Nothing was staged, moved into a linked directory, or left behind.
+                self.assertEqual(
+                    sorted(str(path) for path in self.base.rglob("*") if ".git/objects" not in str(path)), before
+                )
 
     def test_the_symlink_of_a_checkout_that_is_gone_is_replaced(self) -> None:
         self.installed.unlink()
