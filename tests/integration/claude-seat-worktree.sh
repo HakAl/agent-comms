@@ -2,7 +2,7 @@
 # Native Claude seat check on a linked worktree (ac-6k7 regression, with the
 # real Claude Code CLI).
 #
-#   sh scripts/gates/claude-seat-worktree.sh
+#   sh tests/integration/claude-seat-worktree.sh
 #
 # The 0.2.0 walkthrough ran `agent-comms setup` with a linked git worktree as
 # the project root and `doctor` failed the Claude seat: Claude Code keys its

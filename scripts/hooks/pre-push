@@ -14,6 +14,10 @@
 # suite and the fresh-clone preverify stay out of this hook for speed; `make
 # gate` remains the full check.
 #
+# The gates run through their Make targets, so this file does not name where
+# they live. Their stdin is /dev/null: the ref lines on this hook's stdin are
+# read here and nowhere else.
+#
 # Installed by `make hooks` as .git/hooks/pre-push. Bypass, when you must,
 # with `git push --no-verify`.
 set -u
@@ -44,13 +48,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "INFO pre-push: $local_ref -> $remote $remote_ref, no known remote commit; scanning beyond ${GATES_BASE:-origin/main}"
   fi
   scanned=1
-  if ! GATES_BASE="${base:-${GATES_BASE:-}}" python3 scripts/gates/hygiene.py; then
+  if ! GATES_BASE="${base:-${GATES_BASE:-}}" make -s hygiene </dev/null; then
     status=1
   fi
 done
 
 if [ "$scanned" -eq 1 ] && [ "$status" -eq 0 ]; then
-  python3 scripts/gates/lint.py || status=1
+  make -s lint </dev/null || status=1
 fi
 
 if [ "$status" -ne 0 ]; then

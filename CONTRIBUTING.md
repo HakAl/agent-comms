@@ -79,7 +79,7 @@ parser (and the command's preflight rules), and requires its command path
 (`admin <verb>` included) to be exercised: run by a test (a `cli.run`,
 `main` or `python -m agent_comms.<module>` call found in the test's AST,
 with the argv it passes; a string that merely mentions the subcommand is not
-evidence) or by `scripts/gates/install-smoke.sh`. `make <target>` must name
+evidence) or by `tests/integration/install-smoke.sh`. `make <target>` must name
 a Makefile target. When a doc change fails it, add the test or walkthrough
 step that exercises the command, or correct the doc; the test has no
 exception list.
@@ -95,7 +95,7 @@ on GitHub, a finding is a leak report, not a block.
 | Target | What it checks | Needs |
 |---|---|---|
 | `make hygiene` | Every tracked file, and every commit beyond `origin/main` (message, author and committer identities, added diff lines, files added or changed), for personal paths, email addresses, machine hostnames, key and token material, and the tracked layout (nothing under `data/`, `logs/`, `local/`, only `*.example*` under `config/`, no `.env` files, no binaries outside the allowlist). Commit identities must use an `example.*`, `noreply` or reserved-domain address. | git |
-| `make lint` | ruff (pinned through `uvx`) against `scripts/gates/ruff-baseline.txt`; fails when a file gains findings of a rule or a new file and rule pair appears. Fewer findings pass; `make lint-baseline` records the lower count. Also fails when a GitHub Action in `.github/workflows/` is not pinned to a full commit SHA with a `# vN` version comment. | uv |
+| `make lint` | ruff (pinned through `uvx`; `RUFF=<command>` names another) over the checkout; any finding fails. Also fails when a GitHub Action in `.github/workflows/` is not pinned to a full commit SHA with a `# vN` version comment. | uv |
 | `make test` | The isolated suite with the pinned test extra. `PYTHON=3.11` selects an interpreter. | uv |
 | `make preverify` | A fresh clone of HEAD under `local/preverify/`, the suite on Python 3.11 and 3.14, then lint and hygiene inside the clone. Refuses a dirty tree unless `PREVERIFY_ARGS=--allow-dirty`. | uv, network for missing interpreters |
 | `make install-smoke` | Exports HEAD under `local/install-smoke/`, builds a wheel with `uv build`, deletes the export, installs the wheel with `uv tool install` into a tool directory and `HOME` whose paths contain a space, then from a directory outside the checkout: `agent-comms setup` with the fake runtime and no client seats, `agent-comms doctor` exiting 0 with no fixes, `agent-comms demo` ending closed/satisfied with a threaded reply and a clean `doctor` after it, a mailbox exchange through `agent-comms-mcp` over stdio, a dispatch to the fake worker, `agent-comms-monitor --once`, `agent-comms wait` for the reply, `dispatch-status` showing the closed row, and a final `agent-comms doctor` that must exit 3 with the exited once-only monitor as its only failing check. `agent-comms version` must report git fields `unknown`. The scratch root is removed unless `INSTALL_SMOKE_KEEP=1`. | uv, git |
@@ -118,7 +118,9 @@ never from the private lists.
 (a symlink, so it follows the tracked script). On every `git push` the hook
 runs hygiene on exactly the commits the push would publish (the remote
 branch's current commit is the range base; a new branch falls back to
-`origin/main`) and then lint, and refuses the push when either fails. The
+`origin/main`) and then lint, and refuses the push when either fails. It
+runs them as `make hygiene` and `make lint`, so an installed hook keeps
+working when the gate programs move. The
 test suite and preverify are not in the hook; they take minutes and `make
 gate` remains the full check. The hook scans the checkout, so the pushed
 branch must be the checked-out one, and pushing another branch is refused
@@ -146,8 +148,8 @@ claude-seat job installs Claude Code at the version pinned
 in `agent_comms/runtime_pins.json` with the official installer, so it also
 re-checks the pinned client's behavior on every change. The test,
 test-linux and claude-seat jobs
-also prove the suite's isolation: `scripts/gates/leftovers.sh before` takes a
-snapshot of `HOME` and the checkout, and `leftovers.sh after` fails the job
+also prove the suite's isolation: `make leftovers-before` takes a
+snapshot of `HOME` and the checkout, and `make leftovers-after` fails the job
 if the run added anything to either (bytecode caches excepted) or wrote under
 `~/.agent-comms`, `~/.codex` or `~/.claude`. The same two commands work
 around a local `make test`; on a machine with a live deployment the

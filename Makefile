@@ -1,4 +1,4 @@
-.PHONY: help gate hygiene lint lint-baseline test preverify install-smoke claude-seat service-live hooks certify release-build release-publish release-verify
+.PHONY: help gate hygiene lint test leftovers-before leftovers-after preverify install-smoke claude-seat service-live hooks certify release-build release-publish release-verify
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
 
@@ -18,9 +18,10 @@ help:
 		'Targets:' \
 		'  make gate           Run every gate: hygiene, lint, test, preverify, install-smoke' \
 		'  make hygiene        Scrub tracked files and the commit range for personal data and secrets' \
-		'  make lint           Run ruff; fail beyond scripts/gates/ruff-baseline.txt or on an unpinned GitHub Action' \
-		'  make lint-baseline  Rewrite the ruff baseline from the current tree' \
+		'  make lint           Run ruff at its pinned version; fail on any finding or on an unpinned GitHub Action' \
 		'  make test           Run the isolated test suite (cell tests skip without logins)' \
+		'  make leftovers-before  Snapshot HOME and the checkout before a test run (CI does this around make test)' \
+		'  make leftovers-after   Fail when the run since the snapshot left anything in HOME, the runtime roots or the checkout' \
 		'  make preverify      Fresh clone of HEAD: suite on Python 3.11 and 3.14, then lint and hygiene' \
 		'  make install-smoke  Build a wheel from HEAD, uv tool install it, run a mailbox exchange and a fake dispatch outside the checkout' \
 		'  make claude-seat    Bind and check the Claude seat with the real claude CLI on a linked worktree under a scratch HOME (needs claude on PATH)' \
@@ -35,28 +36,31 @@ help:
 gate: hygiene lint test preverify install-smoke
 
 hygiene:
-	python3 scripts/gates/hygiene.py
+	python3 tests/gates/hygiene.py
 
 lint:
-	python3 scripts/gates/lint.py
+	python3 tests/gates/lint.py
 
-lint-baseline:
-	python3 scripts/gates/lint.py --update-baseline
+leftovers-before:
+	@sh tests/gates/leftovers.sh before
+
+leftovers-after:
+	@sh tests/gates/leftovers.sh after
 
 test:
 	uv run $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test python -m unittest discover -s tests -t .
 
 preverify:
-	sh scripts/gates/preverify.sh $(PREVERIFY_ARGS)
+	sh tests/gates/preverify.sh $(PREVERIFY_ARGS)
 
 install-smoke:
-	sh scripts/gates/install-smoke.sh
+	sh tests/integration/install-smoke.sh
 
 claude-seat:
-	sh scripts/gates/claude-seat-worktree.sh
+	sh tests/integration/claude-seat-worktree.sh
 
 service-live:
-	uv run $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test python scripts/service-live-check.py
+	uv run $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test python tests/integration/service-live-check.py
 
 hooks:
 	hooks_dir="$$(git rev-parse --git-common-dir)/hooks"; mkdir -p "$$hooks_dir" \
