@@ -1,0 +1,32 @@
+#!/bin/sh
+# Install the pre-push entry for this repository: `make hooks`.
+#
+# Puts a copy of .githooks/dispatch-pre-push at <common git dir>/hooks/pre-push
+# as a regular executable file. An earlier install left a symlink into one
+# checkout there; the copy is prepared beside it and renamed over it, so the
+# link is replaced and nothing is written through it. Other hooks in that
+# directory are left alone, and a pre-push file that is not ours is not
+# overwritten.
+set -eu
+cd "$(dirname "$0")/.."
+marker="agent-comms pre-push entry"
+hooks_dir="$(git rev-parse --git-common-dir)/hooks"
+target="$hooks_dir/pre-push"
+mkdir -p "$hooks_dir"
+
+if [ -e "$target" ] && [ ! -L "$target" ] && ! grep -q "$marker" "$target" 2>/dev/null; then
+  echo "FAIL hooks: $target is a hook this project did not install; move it away and run make hooks again" >&2
+  exit 1
+fi
+
+staged="$hooks_dir/pre-push.agent-comms.$$"
+cp .githooks/dispatch-pre-push "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$target"
+echo "installed $target (runs the pushing worktree's .githooks/pre-push)"
+
+hooks_path=$(git config --get core.hooksPath || true)
+if [ -n "$hooks_path" ]; then
+  echo "NOTE hooks: core.hooksPath is $hooks_path, so Git runs the hooks there and not $target;" \
+    "have its pre-push run .githooks/pre-push of the pushing worktree"
+fi

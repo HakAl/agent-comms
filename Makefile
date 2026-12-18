@@ -26,7 +26,7 @@ help:
 		'  make install-smoke  Build a wheel from HEAD, uv tool install it, run a mailbox exchange and a fake dispatch outside the checkout' \
 		'  make claude-seat    Bind and check the Claude seat with the real claude CLI on a linked worktree under a scratch HOME (needs claude on PATH)' \
 		'  make service-live   Not in the gate: install, restart, stop, start and uninstall the monitor as a real user service under a throwaway runtime root' \
-		'  make hooks          Install the pre-push hook (hygiene and lint before any push) into .git/hooks' \
+		'  make hooks          Install the pre-push hook (hygiene and lint before any push) for this repository and its worktrees; run it again after pulling a hook change' \
 		'  make certify        Certify the installed runtime and update its pin (RUNTIME=codex or claude); runs its login-backed cells isolated' \
 		'  make release-build  Export the tag v$$VERSION, build its wheel and sdist under local/release/, record the digests (VERSION=x.y.z)' \
 		'  make release-publish  Create the GitHub release of that tag from the recorded build and notes.md (VERSION=x.y.z, DRAFT=1 for a draft)' \
@@ -63,9 +63,7 @@ service-live:
 	uv run $(if $(PYTHON),--python $(PYTHON),) --frozen --extra test python tests/integration/service-live-check.py
 
 hooks:
-	hooks_dir="$$(git rev-parse --git-common-dir)/hooks"; mkdir -p "$$hooks_dir" \
-	  && ln -sfn "$$(pwd)/scripts/hooks/pre-push" "$$hooks_dir/pre-push" \
-	  && echo "installed $$hooks_dir/pre-push -> scripts/hooks/pre-push"
+	@sh .githooks/install
 
 certify:
 	@test -n "$(RUNTIME)" || { echo "usage: make certify RUNTIME=codex|claude [CERTIFY_ARGS=--force]"; exit 2; }

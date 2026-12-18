@@ -1,10 +1,15 @@
 """The pre-push hook, installed by ``make hooks`` and run by real pushes.
 
 Each test builds a scratch repository with a bare local remote, copies the
-tracked hook and the Makefile into it, installs the hook with ``make hooks``
-(the symlink an existing checkout has) and pushes. Nothing exists under
-``scripts/gates`` in these repositories: the hook reaches the gates through
-``make hygiene`` and ``make lint`` only.
+tracked hook files and the Makefile into it, installs the hook with ``make
+hooks`` and pushes. Nothing exists under ``scripts/gates`` in these
+repositories: the hook reaches the gates through ``make hygiene`` and ``make
+lint`` only.
+
+``HookUpgradeTest`` starts from what an existing clone has, a symlink into
+one checkout's ``scripts/hooks/pre-push``, and covers the move to
+``.githooks``: the forwarder left at the old path, the installed entry that
+names no checkout, and revisions from before the move.
 """
 
 from __future__ import annotations
@@ -20,7 +25,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-HOOK = REPO_ROOT / "scripts" / "hooks" / "pre-push"
+GITHOOKS = REPO_ROOT / ".githooks"
+HOOK = GITHOOKS / "pre-push"
+FORWARDER = REPO_ROOT / "scripts" / "hooks" / "pre-push"
 
 # Stand-ins for the two gates: each records its call and whatever it could
 # read from stdin. Hygiene fails once when a file named fail-hygiene exists
@@ -37,8 +44,7 @@ lint:
 	@test ! -e fail-lint
 
 hooks:
-	hooks_dir="$$(git rev-parse --git-common-dir)/hooks"; mkdir -p "$$hooks_dir" \\
-	  && ln -sfn "$$(pwd)/scripts/hooks/pre-push" "$$hooks_dir/pre-push"
+	@sh .githooks/install
 """
 
 # Reports no findings, or one while the file named by FAKE_RUFF_FINDING exists.
@@ -58,8 +64,16 @@ push:
 """
 
 
-@unittest.skipUnless(shutil.which("make") and shutil.which("git"), "make and git are needed on PATH")
-class PrePushHookTest(unittest.TestCase):
+def copy_hook_files(checkout: Path) -> None:
+    """The tracked hook files, where the current tree has them."""
+    (checkout / ".githooks").mkdir(parents=True)
+    for name in ("pre-push", "dispatch-pre-push", "install"):
+        shutil.copy2(GITHOOKS / name, checkout / ".githooks" / name)
+    (checkout / "scripts" / "hooks").mkdir(parents=True)
+    shutil.copy2(FORWARDER, checkout / "scripts" / "hooks" / "pre-push")
+
+
+class HookFixture(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory(prefix="prepush-")
         self.addCleanup(temp.cleanup)
@@ -88,10 +102,51 @@ class PrePushHookTest(unittest.TestCase):
             "FAKE_RUFF_FINDING": str(self.base / "ruff-finding"),
         }
 
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return subprocess.run(
+            ["git", "-C", str(cwd or self.work), *args], env=self.env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def push(self, *refspecs: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(cwd or self.work), "push", "origin", *refspecs],
+            env=self.env, capture_output=True, text=True, check=False, timeout=120,
+        )
+
+    def make_hooks(self, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["make", "hooks"], cwd=cwd or self.work, env=self.env, capture_output=True, text=True, check=False
+        )
+
+    @property
+    def installed(self) -> Path:
+        return self.work / ".git" / "hooks" / "pre-push"
+
+    def assert_installed_entry(self) -> None:
+        """A regular executable copy of the dispatcher that names no checkout."""
+        self.assertFalse(self.installed.is_symlink())
+        self.assertTrue(self.installed.is_file())
+        self.assertTrue(os.access(self.installed, os.X_OK))
+        self.assertEqual(self.installed.read_bytes(), (GITHOOKS / "dispatch-pre-push").read_bytes())
+        self.assertNotIn(str(self.base), self.installed.read_text())
+
+    def remote_refs(self) -> dict[str, str]:
+        out = subprocess.run(
+            ["git", "-C", str(self.origin), "for-each-ref", "--format=%(refname) %(objectname)"],
+            env=self.env, capture_output=True, text=True, check=True,
+        ).stdout
+        return dict(line.split() for line in out.splitlines())
+
+    def lines(self, path: Path) -> list[str]:
+        return path.read_text().splitlines() if path.exists() else []
+
+
+@unittest.skipUnless(shutil.which("make") and shutil.which("git"), "make and git are needed on PATH")
+class PrePushHookTest(HookFixture):
     def build(self, *, real_gates: bool) -> None:
         """A checkout with the tracked hook installed, and its bare origin."""
-        (self.work / "scripts" / "hooks").mkdir(parents=True)
-        shutil.copy2(HOOK, self.work / "scripts" / "hooks" / "pre-push")
+        self.work.mkdir()
+        copy_hook_files(self.work)
         if real_gates:
             shutil.copy2(REPO_ROOT / "Makefile", self.work / "Makefile")
             (self.work / "tests" / "gates").mkdir(parents=True)
@@ -105,22 +160,10 @@ class PrePushHookTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "initial commit")
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], env=self.env, check=True)
         self.git("remote", "add", "origin", str(self.origin))
-        subprocess.run(["make", "hooks"], cwd=self.work, env=self.env, check=True, capture_output=True)
-        installed = self.work / ".git" / "hooks" / "pre-push"
-        self.assertTrue(installed.is_symlink())
-        self.assertEqual(os.path.realpath(installed), str(self.work / "scripts" / "hooks" / "pre-push"))
+        installed = self.make_hooks()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assert_installed_entry()
         self.assertFalse((self.work / "scripts" / "gates").exists())
-
-    def git(self, *args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(self.work), *args], env=self.env, capture_output=True, text=True, check=True
-        ).stdout.strip()
-
-    def push(self, *refspecs: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(self.work), "push", "origin", *refspecs],
-            env=self.env, capture_output=True, text=True, check=False, timeout=120,
-        )
 
     def push_from_make(self, *refspecs: str, gates_base: str) -> subprocess.CompletedProcess[str]:
         """The same push, from a recipe of a make run with ``GATES_BASE=<gates_base>``."""
@@ -137,16 +180,6 @@ class PrePushHookTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", f"add {name}")
         return self.git("rev-parse", "HEAD")
-
-    def remote_refs(self) -> dict[str, str]:
-        out = subprocess.run(
-            ["git", "-C", str(self.origin), "for-each-ref", "--format=%(refname) %(objectname)"],
-            env=self.env, capture_output=True, text=True, check=True,
-        ).stdout
-        return dict(line.split() for line in out.splitlines())
-
-    def lines(self, path: Path) -> list[str]:
-        return path.read_text().splitlines() if path.exists() else []
 
     def test_the_installed_hook_runs_the_real_gates_and_lets_a_clean_push_through(self) -> None:
         self.build(real_gates=True)
@@ -303,6 +336,148 @@ class PrePushHookTest(unittest.TestCase):
         refs = self.remote_refs()
         self.assertIn("refs/tags/v1", refs)
         self.assertNotIn("refs/heads/old", refs)
+
+
+LEGACY_MAKEFILE = STUB_MAKEFILE.replace(
+    "\t@sh .githooks/install\n",
+    "\thooks_dir=\"$$(git rev-parse --git-common-dir)/hooks\"; mkdir -p \"$$hooks_dir\" \\\n"
+    "\t  && ln -sfn \"$$(pwd)/scripts/hooks/pre-push\" \"$$hooks_dir/pre-push\"\n",
+)
+
+
+@unittest.skipUnless(shutil.which("make") and shutil.which("git"), "make and git are needed on PATH")
+class HookUpgradeTest(HookFixture):
+    """From the symlink an existing clone has to the entry ``make hooks`` installs now.
+
+    The repository's history has three revisions: ``nohook`` (no hook file),
+    ``legacy`` (the hook itself at scripts/hooks/pre-push, installed as a
+    symlink by that revision's ``make hooks``) and ``main`` (the hook at
+    .githooks/pre-push, a forwarder at the old path). The gates are stand-ins.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.work.mkdir()
+        (self.work / "README.md").write_text("# Example\n")
+        (self.work / "Makefile").write_text(LEGACY_MAKEFILE)
+        self.git("init", "-q", "-b", "main")
+        self.commit_all("no hook yet")
+        self.git("tag", "nohook")
+        (self.work / "scripts" / "hooks").mkdir(parents=True)
+        shutil.copy2(HOOK, self.work / "scripts" / "hooks" / "pre-push")
+        self.commit_all("the hook at its first path")
+        self.git("tag", "legacy")
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], env=self.env, check=True)
+        self.git("remote", "add", "origin", str(self.origin))
+        # What a clone made at that revision has installed.
+        legacy = self.make_hooks()
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertTrue(self.installed.is_symlink())
+        shutil.rmtree(self.work / "scripts")
+        copy_hook_files(self.work)
+        (self.work / "Makefile").write_text(STUB_MAKEFILE)
+        self.commit_all("the hook moves to .githooks")
+        self.forwarder = self.work / "scripts" / "hooks" / "pre-push"
+        self.forwarder_bytes = self.forwarder.read_bytes()
+
+    def commit_all(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def worktree(self, name: str, revision: str) -> Path:
+        path = self.base / name
+        self.git("worktree", "add", "-q", "--detach", str(path), revision)
+        return path
+
+    def assert_gated(self, checkout: Path, branch: str) -> None:
+        """A failing gate refuses the push from ``checkout``; a passing one lets it through."""
+        ref = f"refs/heads/{branch}"
+        before = self.remote_refs()
+        self.gate_log.unlink(missing_ok=True)
+        (checkout / "fail-hygiene").write_text("")
+        refused = self.push(f"HEAD:{ref}", cwd=checkout)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("FAIL pre-push: refused", refused.stderr)
+        self.assertEqual(self.remote_refs(), before)
+        self.assertEqual(self.lines(self.gate_log), ["hygiene base="])
+        allowed = self.push(f"HEAD:{ref}", cwd=checkout)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(self.remote_refs().get(ref), self.git("rev-parse", "HEAD", cwd=checkout))
+        self.assertEqual(self.lines(self.gate_log), ["hygiene base=", "hygiene base=", "lint"])
+
+    def test_the_symlink_of_an_existing_clone_still_gates_through_the_forwarder(self) -> None:
+        self.assertTrue(self.installed.is_symlink())
+        self.assertEqual(os.path.realpath(self.installed), str(self.forwarder))
+        self.assert_gated(self.work, "main")
+
+    def test_make_hooks_from_a_linked_worktree_replaces_the_symlink_and_outlives_that_worktree(self) -> None:
+        other_hook = self.work / ".git" / "hooks" / "pre-commit"
+        other_hook.write_text("#!/bin/sh\n# someone's own hook\n")
+        installer = self.worktree("installer", "main")
+
+        result = self.make_hooks(cwd=installer)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed_entry()
+        # The link was replaced, not written through; other hooks are untouched.
+        self.assertEqual(self.forwarder.read_bytes(), self.forwarder_bytes)
+        self.assertEqual(other_hook.read_text(), "#!/bin/sh\n# someone's own hook\n")
+        self.assertEqual(
+            sorted(path.name for path in (self.work / ".git" / "hooks").iterdir() if "agent-comms" in path.name), []
+        )
+        self.git("worktree", "remove", "--force", str(installer))
+        self.assertFalse(installer.exists())
+
+        self.assert_gated(self.work, "main")
+        self.assert_gated(self.worktree("second", "main"), "second")
+
+    def test_the_installed_entry_does_not_need_the_forwarder(self) -> None:
+        self.assertEqual(self.make_hooks().returncode, 0)
+        self.git("rm", "-q", "-r", "scripts")
+        self.commit_all("the old path is gone")
+
+        self.assert_gated(self.work, "main")
+
+    def test_a_worktree_at_a_revision_from_before_the_move_runs_its_own_hook(self) -> None:
+        self.assertEqual(self.make_hooks().returncode, 0)
+        old = self.worktree("old", "legacy")
+        self.assertFalse((old / ".githooks").exists())
+
+        self.assert_gated(old, "old")
+
+    def test_a_worktree_with_no_hook_file_is_refused_visibly(self) -> None:
+        self.assertEqual(self.make_hooks().returncode, 0)
+        bare = self.worktree("bare", "nohook")
+
+        result = self.push("HEAD:refs/heads/bare", cwd=bare)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"FAIL pre-push: {bare} has no executable .githooks/pre-push or scripts/hooks/pre-push", result.stderr)
+        self.assertEqual(self.remote_refs(), {})
+        self.assertEqual(self.lines(self.gate_log), [])
+
+    def test_a_pre_push_hook_this_project_did_not_install_is_left_alone(self) -> None:
+        self.installed.unlink()
+        self.installed.write_text("#!/bin/sh\n# someone's own pre-push\n")
+
+        result = self.make_hooks()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is a hook this project did not install", result.stderr)
+        self.assertEqual(self.installed.read_text(), "#!/bin/sh\n# someone's own pre-push\n")
+
+    def test_installing_again_is_harmless_and_a_hooks_path_setting_is_pointed_out(self) -> None:
+        first = self.make_hooks()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn("core.hooksPath", first.stdout)
+        self.git("config", "core.hooksPath", str(self.base / "shared hooks"))
+
+        again = self.make_hooks()
+
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assert_installed_entry()
+        self.assertIn(f"NOTE hooks: core.hooksPath is {self.base / 'shared hooks'}", again.stdout)
 
 
 if __name__ == "__main__":
