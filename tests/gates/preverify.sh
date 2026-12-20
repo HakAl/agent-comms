@@ -11,13 +11,16 @@
 # commit scan. Logs land next to the clone. Run through `make preverify`.
 set -eu
 cd "$(dirname "$0")/../.."
+# The gates in the clone must get the base resolved here, not a GATES_BASE
+# the calling make was given: that name may mean another commit in the clone.
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
 
 PYTHONS="${PREVERIFY_PYTHONS:-3.11 3.14}"
 allow_dirty=0
 for arg in "$@"; do
   case "$arg" in
     --allow-dirty) allow_dirty=1 ;;
-    *) echo "usage: preverify.sh [--allow-dirty]" >&2; exit 2 ;;
+    *) echo "usage: make preverify [PREVERIFY_ARGS=--allow-dirty]" >&2; exit 2 ;;
   esac
 done
 
@@ -73,8 +76,8 @@ step() {
 for version in $PYTHONS; do
   step "test-py$version" "uv run --python $version --frozen --extra test python -m unittest discover -s tests -t ."
 done
-step "lint" "python3 scripts/gates/lint.py"
-step "hygiene" "GATES_PRIVATE_DIR='$private_dir' GATES_BASE='$base_sha' python3 scripts/gates/hygiene.py"
+step "lint" "make -s lint"
+step "hygiene" "make -s hygiene GATES_PRIVATE_DIR='$private_dir' GATES_BASE='$base_sha'"
 
 if [ "$status" -eq 0 ]; then
   echo "PASS preverify ($sha on Python $PYTHONS)"

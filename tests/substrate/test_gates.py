@@ -1,6 +1,7 @@
-"""The local gates: hygiene scrub, ruff baseline, and the Makefile targets.
+"""The local gates: hygiene scrub, lint, and the Makefile targets.
 
-The gate scripts live under ``scripts/gates`` and are loaded here by path;
+The gate scripts live under ``tests/gates`` and ``tests/integration`` (plain
+directories, outside test discovery) and are loaded here by path;
 they are plain stdlib programs, not part of the package. Every check runs in
 temporary directories only.
 
@@ -13,11 +14,14 @@ from __future__ import annotations
 
 import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_comms imports
 
+import contextlib
 import importlib.util
 import io
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +30,8 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GATES = REPO_ROOT / "scripts" / "gates"
+GATES = REPO_ROOT / "tests" / "gates"
+INTEGRATION = REPO_ROOT / "tests" / "integration"
 
 
 def load(name: str):
@@ -434,8 +439,8 @@ class PreverifyScriptTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="gates-")
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name) / "repo"
-        (self.repo / "scripts" / "gates").mkdir(parents=True)
-        script = self.repo / "scripts" / "gates" / "preverify.sh"
+        (self.repo / "tests" / "gates").mkdir(parents=True)
+        script = self.repo / "tests" / "gates" / "preverify.sh"
         script.write_text((GATES / "preverify.sh").read_text())
         git(self.repo, "init", "-q", "-b", "main")
         (self.repo / "README.md").write_text("# Example\n")
@@ -446,7 +451,7 @@ class PreverifyScriptTests(unittest.TestCase):
         base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ["HOME"]}
         base_env.update(env or {})
         return subprocess.run(
-            ["sh", "scripts/gates/preverify.sh", *args],
+            ["sh", "tests/gates/preverify.sh", *args],
             cwd=self.repo,
             env=base_env,
             capture_output=True,
@@ -467,6 +472,43 @@ class PreverifyScriptTests(unittest.TestCase):
         self.assertIn("GATES_BASE=no-such-ref does not resolve", result.stderr)
         self.assertFalse((self.repo / "local" / "preverify").exists())
 
+    @unittest.skipUnless(shutil.which("make"), "make is not on PATH")
+    def test_the_clone_gates_get_the_resolved_base_not_the_name_make_was_given(self) -> None:
+        # `base` names a commit here and nothing in the clone. The gates in
+        # the clone are stand-ins that write down what they were given.
+        log = Path(self.temp.name) / "gate.log"
+        (self.repo / "Makefile").write_text(
+            "preverify:\n\tsh tests/gates/preverify.sh\n"
+            "hygiene:\n\t@printf 'hygiene base=%s private=%s\\n' \"$$GATES_BASE\" \"$$GATES_PRIVATE_DIR\" >> \"$(GATE_LOG)\"\n"
+            "lint:\n\t@printf 'lint\\n' >> \"$(GATE_LOG)\"\n"
+        )
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "stand-in gates")
+        base_sha = git(self.repo, "rev-parse", "HEAD").strip()
+        git(self.repo, "branch", "base")
+        (self.repo / "more.txt").write_text("more\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "more")
+
+        result = subprocess.run(
+            ["make", "preverify", "GATES_BASE=base"],
+            cwd=self.repo,
+            env={
+                "PATH": os.environ.get("PATH", ""), "HOME": os.environ["HOME"],
+                "PREVERIFY_PYTHONS": " ", "GATE_LOG": str(log),
+            },
+            capture_output=True, text=True, check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"commit range base base ({base_sha})", result.stdout)
+        lint_line, hygiene_line = log.read_text().splitlines()
+        self.assertEqual(lint_line, "lint")
+        base_field, _, private_dir = hygiene_line.partition(" private=")
+        self.assertEqual(base_field, f"hygiene base={base_sha}")
+        # The private lists are this checkout's, not the clone's.
+        self.assertEqual(os.path.realpath(private_dir), os.path.realpath(self.repo / "local" / "gates"))
+
     def test_unknown_argument_is_a_usage_error(self) -> None:
         result = self.preverify("--bogus")
         self.assertEqual(result.returncode, 2)
@@ -480,9 +522,9 @@ class InstallSmokeScriptTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="gates-")
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name) / "repo"
-        (self.repo / "scripts" / "gates").mkdir(parents=True)
-        script = self.repo / "scripts" / "gates" / "install-smoke.sh"
-        script.write_text((GATES / "install-smoke.sh").read_text())
+        (self.repo / "tests" / "integration").mkdir(parents=True)
+        script = self.repo / "tests" / "integration" / "install-smoke.sh"
+        script.write_text((INTEGRATION / "install-smoke.sh").read_text())
         git(self.repo, "init", "-q", "-b", "main")
         (self.repo / "README.md").write_text("# Example\n")
         git(self.repo, "add", "-A")
@@ -492,7 +534,7 @@ class InstallSmokeScriptTests(unittest.TestCase):
         base_env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ["HOME"]}
         base_env.update(env or {})
         return subprocess.run(
-            ["sh", "scripts/gates/install-smoke.sh"],
+            ["sh", "tests/integration/install-smoke.sh"],
             cwd=self.repo,
             env=base_env,
             capture_output=True,
@@ -518,7 +560,7 @@ class InstallSmokeScriptTests(unittest.TestCase):
         # ac-4ao.3: the installed wheel must carry the pin entry for the
         # machine it runs on. The check is the script's embedded Python block,
         # run here against `agent-comms version` payloads without a wheel.
-        script = (GATES / "install-smoke.sh").read_text()
+        script = (INTEGRATION / "install-smoke.sh").read_text()
         match = re.search(r'\npython3 - "\$UV_TOOL_DIR" "\$expected_pins" <<\'PY\'[^\n]*\n(.*?)\nPY\n', script, re.S)
         self.assertIsNotNone(match, "version check block not found in install-smoke.sh")
         check = match.group(1)
@@ -603,47 +645,74 @@ class InstallSmokeScriptTests(unittest.TestCase):
         self.assertIn("platform is missing from version", stale.stderr)
 
 
-class LintBaselineTests(unittest.TestCase):
+class LintGateTests(unittest.TestCase):
+    """The gate with a stand-in for ruff (the ``RUFF`` override) over a scratch tree."""
+
     def setUp(self) -> None:
         self.lint = load("lint")
+        self.temp = tempfile.TemporaryDirectory(prefix="gates-")
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(os.path.realpath(self.temp.name)) / "repo"
+        self.repo.mkdir()
+        self.calls = Path(self.temp.name) / "ruff-calls"
 
-    def test_aggregate_counts_per_file_and_code(self) -> None:
+    def run_lint(self, findings: list[dict], *, exit_code: int = 0) -> tuple[int, str]:
+        ruff = Path(self.temp.name) / "fake-ruff"
+        ruff.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> {shlex.quote(str(self.calls))}\n"
+            f"cat <<'JSON'\n{json.dumps(findings)}\nJSON\n"
+            f"exit {exit_code}\n"
+        )
+        ruff.chmod(0o755)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {self.lint.RUFF_ENV: shlex.quote(str(ruff))}), contextlib.redirect_stdout(out):
+            code = self.lint.main(["--repo", str(self.repo)])
+        return code, out.getvalue()
+
+    def test_no_findings_pass(self) -> None:
+        code, report = self.run_lint([])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report, "PASS lint (0 findings; actions pinned)\n")
+        self.assertEqual(self.calls.read_text(), "check --output-format json --exit-zero .\n")
+
+    def test_any_finding_fails_and_is_named(self) -> None:
         findings = [
-            {"filename": "/r/a.py", "code": "F401"},
-            {"filename": "/r/a.py", "code": "F401"},
-            {"filename": "/r/b.py", "code": "E701"},
+            {"filename": str(self.repo / "b.py"), "code": "E701", "message": "Multiple statements", "location": {"row": 3}},
+            {"filename": str(self.repo / "a.py"), "code": "F401", "message": "unused import", "location": {"row": 9}},
         ]
-        counts = self.lint.aggregate(findings, repo=Path("/r"))
-        self.assertEqual(counts, {("a.py", "F401"): 2, ("b.py", "E701"): 1})
+        code, report = self.run_lint(findings)
+        self.assertEqual(code, 1, report)
+        self.assertEqual(
+            report.splitlines(),
+            ["FAIL lint: 2 ruff finding(s)", "  a.py:9: F401 unused import", "  b.py:3: E701 Multiple statements"],
+        )
 
-    def test_compare_flags_growth_and_new_pairs_only(self) -> None:
-        baseline = {("a.py", "F401"): 2, ("b.py", "E701"): 1}
-        self.assertEqual(self.lint.compare({("a.py", "F401"): 1}, baseline), [])
-        regressions = self.lint.compare({("a.py", "F401"): 3, ("c.py", "F841"): 1}, baseline)
-        self.assertEqual(len(regressions), 2)
-        self.assertTrue(any("a.py" in line and "3" in line and "2" in line for line in regressions))
-        self.assertTrue(any("c.py" in line and "new" in line for line in regressions))
+    def test_one_finding_is_enough(self) -> None:
+        code, report = self.run_lint([{"filename": str(self.repo / "a.py"), "code": "F401"}])
+        self.assertEqual(code, 1, report)
+        self.assertIn("FAIL lint: 1 ruff finding(s)", report)
 
-    def test_headroom_counts_findings_below_the_baseline(self) -> None:
-        baseline = {("a.py", "F401"): 2, ("b.py", "E701"): 1}
-        self.assertEqual(self.lint.headroom(baseline, baseline), 0)
-        self.assertEqual(self.lint.headroom({("a.py", "F401"): 1}, baseline), 2)
-        self.assertEqual(self.lint.headroom({("a.py", "F401"): 5}, baseline), 1)
+    def test_a_ruff_that_fails_is_an_error_not_a_pass(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "ruff failed"):
+            self.run_lint([], exit_code=2)
 
-    def test_baseline_round_trips_through_a_file(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gates-") as temp:
-            path = Path(temp) / "baseline.txt"
-            counts = {("b.py", "E701"): 1, ("a.py", "F401"): 2}
-            self.lint.write_baseline(path, counts)
-            self.assertEqual(self.lint.load_baseline(path), counts)
-            lines = [line for line in path.read_text().splitlines() if not line.startswith("#")]
-            self.assertEqual(lines[0].split("\t")[1], "a.py")
+    def test_an_unpinned_action_fails_before_ruff_runs(self) -> None:
+        workflows = self.repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("steps:\n  - uses: actions/checkout@v4\n")
+        code, report = self.run_lint([])
+        self.assertEqual(code, 1, report)
+        self.assertIn("FAIL lint: 1 unpinned GitHub Action(s)", report)
+        self.assertFalse(self.calls.exists())
 
-    def test_current_tree_baseline_is_empty(self) -> None:
-        # The debt was paid down to zero; the committed baseline must stay
-        # empty so that any new finding fails `make lint`.
-        baseline = self.lint.load_baseline(GATES / "ruff-baseline.txt")
-        self.assertEqual(baseline, {})
+    def test_the_default_ruff_is_pinned_and_the_baseline_is_gone(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop(self.lint.RUFF_ENV, None)
+            self.assertEqual(self.lint.ruff_command(), ["uvx", f"ruff@{self.lint.RUFF_VERSION}"])
+        self.assertRegex(self.lint.RUFF_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertFalse((GATES / "ruff-baseline.txt").exists())
+        self.assertFalse(hasattr(self.lint, "load_baseline"))
 
 
 class WorkflowPinTests(unittest.TestCase):
@@ -708,10 +777,17 @@ class MakefileTests(unittest.TestCase):
             self.assertIn(target, phony)
             self.assertRegex(text, rf"(?m)^{target}:", f"target {target} is not defined")
         self.assertRegex(text, r"(?m)^\.NOTPARALLEL:")
-        self.assertIn("scripts/gates/hygiene.py", text)
-        self.assertIn("scripts/gates/lint.py", text)
-        self.assertIn("scripts/gates/preverify.sh $(PREVERIFY_ARGS)", text)
-        self.assertIn("scripts/gates/install-smoke.sh", text)
+        self.assertIn("python3 tests/gates/hygiene.py", text)
+        self.assertIn("python3 tests/gates/lint.py", text)
+        self.assertIn("sh tests/gates/preverify.sh $(PREVERIFY_ARGS)", text)
+        self.assertIn("sh tests/integration/install-smoke.sh", text)
+        self.assertIn("sh tests/integration/claude-seat-worktree.sh", text)
+        self.assertIn("python tests/integration/service-live-check.py", text)
+        self.assertNotIn("scripts/", text.replace("scripts/hooks/pre-push", ""))
+        self.assertNotIn("lint-baseline", text)
+        for target in ("leftovers-before", "leftovers-after"):
+            self.assertIn(target, phony)
+            self.assertRegex(text, rf"(?m)^{target}:")
         gate_line = re.search(r"^gate:(.*)$", text, re.M).group(1).split()
         self.assertEqual(gate_line, ["hygiene", "lint", "test", "preverify", "install-smoke"])
         self.assertIn("--frozen --extra test python -m unittest discover -s tests -t .", text)

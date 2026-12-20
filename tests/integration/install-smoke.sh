@@ -32,7 +32,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 checkout="$PWD"
 root="$checkout/local/install-smoke"
-client="$checkout/scripts/gates/install-smoke-mcp-client.py"
+client="$checkout/tests/integration/install-smoke-mcp-client.py"
 human="01M36YTJV9XBW95S6ZWV47C4RG"
 architect="team-a-architect"
 worker="team-a-fake-worker"

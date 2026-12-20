@@ -1,9 +1,9 @@
 #!/bin/sh
 # Leftovers check: a test run must leave nothing in HOME or the checkout.
 #
-#   sh scripts/gates/leftovers.sh before   # snapshot HOME and the checkout
+#   make leftovers-before   # snapshot HOME and the checkout
 #   make test
-#   sh scripts/gates/leftovers.sh after    # fail on anything new
+#   make leftovers-after    # fail on anything new
 #
 # The checkout snapshot covers tracked changes, untracked paths and every
 # ignored file, so a stray file under data/ or logs/ counts; only bytecode
@@ -48,7 +48,7 @@ case "${1:-}" in
     ;;
   after)
     for f in checkout.before home.before marker; do
-      [ -f "$dir/$f" ] || { echo "FAIL leftovers: no before snapshot; run 'leftovers.sh before' first" >&2; exit 2; }
+      [ -f "$dir/$f" ] || { echo "FAIL leftovers: no before snapshot; run 'make leftovers-before' first" >&2; exit 2; }
     done
     snapshot after
     status=0
@@ -74,7 +74,7 @@ case "${1:-}" in
     exit "$status"
     ;;
   *)
-    echo "usage: leftovers.sh before|after" >&2
+    echo "usage: make leftovers-before | make leftovers-after" >&2
     exit 2
     ;;
 esac

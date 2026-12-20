@@ -42,7 +42,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 HUMAN = "01M36YTJV9XBW95S6ZWV47C4RG"
 AWKWARD = "a b%c$d"
 HEALTHY_TIMEOUT = 90.0
@@ -315,7 +315,6 @@ def main() -> int:
     parser.add_argument("--scratch", default=str(REPO / "local" / "sl"), help="Scratch directory (removed first and at the end)")
     parser.add_argument("--keep", action="store_true", help="Keep the scratch directory")
     args = parser.parse_args()
-    sys.path.insert(0, str(REPO))
     live = Live(Path(args.scratch).resolve())
     failure = None
     try:

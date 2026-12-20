@@ -1,1 +1,0 @@
-# count	path	rule; regenerate with `make lint-baseline`

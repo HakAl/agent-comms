@@ -49,10 +49,10 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       - run: uv sync --frozen --extra test
       - name: Snapshot HOME and the checkout
-        run: sh scripts/gates/leftovers.sh before
+        run: make leftovers-before
       - run: make test
       - name: Nothing left in HOME or the checkout
-        run: sh scripts/gates/leftovers.sh after
+        run: make leftovers-after
 
   checkout-sync:
     name: checkout install (macOS, Python 3.15)
@@ -78,10 +78,10 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       - run: uv sync --frozen --extra test
       - name: Snapshot HOME and the checkout
-        run: sh scripts/gates/leftovers.sh before
+        run: make leftovers-before
       - run: make test
       - name: Nothing left in HOME or the checkout
-        run: sh scripts/gates/leftovers.sh after
+        run: make leftovers-after
 
   install-smoke:
     name: install-smoke (Python ${{ matrix.python }})
@@ -118,7 +118,7 @@ jobs:
           curl -fsSL https://claude.ai/install.sh | bash -s "$version"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Snapshot HOME and the checkout
-        run: sh scripts/gates/leftovers.sh before
+        run: make leftovers-before
       - run: make claude-seat
         env:
           # The runner's checkout path is deep enough that control sockets
@@ -126,4 +126,4 @@ jobs:
           # use a short one (the runner context is step-level only).
           CLAUDE_SEAT_SCRATCH: ${{ runner.temp }}/claude-seat
       - name: Nothing left in HOME or the checkout
-        run: sh scripts/gates/leftovers.sh after
+        run: make leftovers-after

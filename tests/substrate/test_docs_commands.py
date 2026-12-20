@@ -23,7 +23,7 @@ one of the four installed console scripts is checked twice:
    agent_comms.<module>``, an argv bound to a name earlier in the same
    block, or a test helper that passes its own arguments into one of those;
    all found through the AST, never by substring), or by a line of
-   scripts/gates/install-smoke.sh, the release walkthrough CI runs. A string
+   tests/integration/install-smoke.sh, the release walkthrough CI runs. A string
    that merely mentions a subcommand (an unused list, a comment, a
    parser-only ``parse_args``, a printed or asserted argv) is not evidence.
 
@@ -60,7 +60,7 @@ from agent_comms import cli, monitor, paths
 from agent_comms.schema import ValidationError
 
 REPO = Path(__file__).resolve().parents[2]
-SMOKE = REPO / "scripts" / "gates" / "install-smoke.sh"
+SMOKE = REPO / "tests" / "integration" / "install-smoke.sh"
 PROGRAMS = ("agent-comms", "agent-comms-mcp", "agent-comms-monitor", "agent-comms-seat")
 # Programs that may take one of ours as a plain file argument without that
 # being a nested command.
@@ -949,7 +949,7 @@ def check_docs(docs: list[Path], *, exercised: set[str], targets: set[str]) -> R
         if path not in exercised:
             report.problems.append(
                 f"{where}: `{command.text}`: {path} is not exercised by a test under tests/ "
-                "or by scripts/gates/install-smoke.sh; add one (or correct the doc)"
+                "or by tests/integration/install-smoke.sh; add one (or correct the doc)"
             )
     return report
 
