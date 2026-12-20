@@ -1,68 +1,24 @@
 #!/bin/sh
-# Pre-push gate: hygiene and lint must pass before anything goes public.
+# agent-comms pre-push forwarder. The gate moved to .githooks/pre-push. This
+# file stays for one release so a hook installed before the move (a symlink to
+# this path, or a core.hooksPath dispatcher that names it) keeps working. Run
+# `make hooks` once to install the entry that no longer depends on it.
 #
-# Git runs this with the remote name and URL as arguments and one line per
-# ref on stdin: <local ref> <local sha> <remote ref> <remote sha>. For every
-# branch being pushed, the commit range the push would publish is
-# <remote sha>..<local sha>, so the hygiene scan gets GATES_BASE=<remote sha>
-# when that commit is known here (a new branch, or a remote ahead of the
-# checkout, falls back to hygiene's default base: origin/main, then main).
-#
-# The gates scan the working tree and HEAD, so the pushed branch must be the
-# checked-out one; pushing another branch is refused with an explanation
-# rather than scanned wrongly. Deletions and tags are not scanned. The test
-# suite and the fresh-clone preverify stay out of this hook for speed; `make
-# gate` remains the full check.
-#
-# The gates run through their Make targets, so this file does not name where
-# they live. Their stdin is /dev/null: the ref lines on this hook's stdin are
-# read here and nowhere else. A push started from inside a Make recipe hands
-# that make's flags and command-line variables on; they are dropped, and the
-# base resolved here is given on the gate's own command line, so no inherited
-# GATES_BASE can replace it.
-#
-# Installed by `make hooks` as .git/hooks/pre-push. Bypass, when you must,
-# with `git push --no-verify`.
-set -u
-cd "$(git rev-parse --show-toplevel)" || exit 2
-unset MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
-
-remote=${1:-origin}
-zero=0000000000000000000000000000000000000000
-head=$(git rev-parse HEAD 2>/dev/null) || exit 2
-head_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached HEAD")
-
-status=0
-scanned=0
-while read -r local_ref local_sha remote_ref remote_sha; do
-  [ -n "${local_ref:-}" ] || continue
-  case "$local_sha" in "$zero") continue ;; esac   # deletion
-  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac   # tags, notes
-  if [ "$local_sha" != "$head" ]; then
-    echo "FAIL pre-push: $local_ref ($(git rev-parse --short "$local_sha")) is not the checked-out HEAD ($head_branch);" \
-      "the gates scan the checkout, so check out that branch first (or git push --no-verify)" >&2
-    status=1
-    continue
-  fi
-  base=""
-  if [ "$remote_sha" != "$zero" ] && git rev-parse -q --verify "$remote_sha^{commit}" >/dev/null 2>&1; then
-    base=$remote_sha
-    echo "INFO pre-push: $local_ref -> $remote $remote_ref, scanning $(git rev-parse --short "$base")..$(git rev-parse --short "$local_sha")"
-  else
-    echo "INFO pre-push: $local_ref -> $remote $remote_ref, no known remote commit; scanning beyond ${GATES_BASE:-origin/main}"
-  fi
-  scanned=1
-  if ! make -s hygiene GATES_BASE="${base:-${GATES_BASE:-}}" </dev/null; then
-    status=1
-  fi
-done
-
-if [ "$scanned" -eq 1 ] && [ "$status" -eq 0 ]; then
-  make -s lint </dev/null || status=1
-fi
-
-if [ "$status" -ne 0 ]; then
-  echo "FAIL pre-push: refused; fix the findings above, or bypass with git push --no-verify" >&2
+# It runs the pushing worktree's hook. A worktree at a revision from before
+# the move has the gate itself at this path and nothing under .githooks; a
+# copy of this forwarder there is not a gate and is never run from here.
+top=$(git rev-parse --show-toplevel) || {
+  echo "FAIL pre-push: cannot find the pushing worktree; bypass with git push --no-verify" >&2
   exit 1
+}
+hook="$top/.githooks/pre-push"
+if [ -f "$hook" ] && [ -x "$hook" ]; then
+  exec "$hook" "$@"
 fi
-exit 0
+hook="$top/scripts/hooks/pre-push"
+if [ -f "$hook" ] && [ -x "$hook" ] && ! grep -q "agent-comms pre-push forwarder" "$hook"; then
+  exec "$hook" "$@"
+fi
+echo "FAIL pre-push: $top has no executable .githooks/pre-push or scripts/hooks/pre-push gate," \
+  "so its gates cannot run; bypass with git push --no-verify" >&2
+exit 1

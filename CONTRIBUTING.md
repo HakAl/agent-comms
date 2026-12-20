@@ -114,8 +114,24 @@ never from the private lists.
 
 ### The pre-push hook
 
-`make hooks` installs `scripts/hooks/pre-push` as `.git/hooks/pre-push`
-(a symlink, so it follows the tracked script). On every `git push` the hook
+`make hooks` installs the pre-push hook for the repository and all of its
+worktrees: a small regular file in the repository's hooks directory that, at
+each push, runs `.githooks/pre-push` from the worktree that is pushing. It
+names no checkout, so it keeps working when the worktree it was installed
+from is removed, and a worktree at a revision from before the hook moved
+runs that revision's `scripts/hooks/pre-push`. Other hooks in that directory
+are left alone, and a `pre-push` you put there yourself, as a file or a link,
+is not overwritten.
+
+If your clone already had the hook, run `make hooks` once more after pulling
+this change. Earlier versions installed a symlink to `scripts/hooks/pre-push`
+of one checkout; pulling does not change that link. It still works for now
+through a forwarder left at that path, and it will stop working when
+`scripts/` is removed. If you set `core.hooksPath`, Git ignores the installed
+entry: have your own `pre-push` there run `.githooks/pre-push` of the pushing
+worktree.
+
+On every `git push` the hook
 runs hygiene on exactly the commits the push would publish (the remote
 branch's current commit is the range base; a new branch falls back to
 `origin/main`) and then lint, and refuses the push when either fails. It

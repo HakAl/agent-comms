@@ -783,7 +783,7 @@ class MakefileTests(unittest.TestCase):
         self.assertIn("sh tests/integration/install-smoke.sh", text)
         self.assertIn("sh tests/integration/claude-seat-worktree.sh", text)
         self.assertIn("python tests/integration/service-live-check.py", text)
-        self.assertNotIn("scripts/", text.replace("scripts/hooks/pre-push", ""))
+        self.assertNotIn("scripts/", text)
         self.assertNotIn("lint-baseline", text)
         for target in ("leftovers-before", "leftovers-after"):
             self.assertIn(target, phony)

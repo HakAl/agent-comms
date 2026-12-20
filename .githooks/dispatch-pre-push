@@ -1,0 +1,21 @@
+#!/bin/sh
+# agent-comms pre-push entry, installed by `make hooks`.
+#
+# A copy of this file is the pre-push hook of the repository, shared by all
+# of its worktrees. It names no checkout: at each push it asks Git which
+# worktree is pushing and runs that worktree's own tracked hook, so the gates
+# are the pushed revision's and the entry survives the removal of the
+# worktree it was installed from. A revision from before the hook moved has
+# it under scripts/hooks instead.
+top=$(git rev-parse --show-toplevel) || {
+  echo "FAIL pre-push: cannot find the pushing worktree; bypass with git push --no-verify" >&2
+  exit 1
+}
+for hook in "$top/.githooks/pre-push" "$top/scripts/hooks/pre-push"; do
+  if [ -f "$hook" ] && [ -x "$hook" ]; then
+    exec "$hook" "$@"
+  fi
+done
+echo "FAIL pre-push: $top has no executable .githooks/pre-push or scripts/hooks/pre-push," \
+  "so its gates cannot run; bypass with git push --no-verify" >&2
+exit 1

@@ -1,0 +1,75 @@
+#!/bin/sh
+# Install the pre-push entry for this repository: `make hooks`.
+#
+# Puts a copy of .githooks/dispatch-pre-push at <common git dir>/hooks/pre-push
+# as a regular executable file. An earlier install left a symlink into one
+# checkout there; the copy is prepared beside it and renamed over it, so the
+# link is replaced and nothing is written through it. Other hooks in that
+# directory are left alone, and a pre-push file or link that is not ours is not
+# overwritten.
+set -eu
+# A caller's CDPATH would make the cd commands below search and print.
+unset CDPATH
+cd "$(dirname "$0")/.."
+marker="agent-comms pre-push entry"
+common_dir=$(git rev-parse --git-common-dir)
+hooks_dir="$common_dir/hooks"
+target="$hooks_dir/pre-push"
+mkdir -p "$hooks_dir"
+
+# For a directory that is scripts/hooks at the top of a worktree, the real
+# path of that worktree's common Git directory; otherwise nothing. Git finds
+# the repository from the directory alone: a caller's GIT_DIR does not answer
+# for it.
+old_hook_repository() {
+  (
+    unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_PREFIX
+    cd "$1" 2>/dev/null || exit 0
+    [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || exit 0
+    [ "$(git rev-parse --show-prefix 2>/dev/null)" = scripts/hooks/ ] || exit 0
+    dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+    [ -n "$dir" ] && cd "$dir" 2>/dev/null && pwd -P
+  ) || true
+}
+
+ours=no
+if [ -L "$target" ]; then
+  # The link an earlier `make hooks` made is the absolute path of
+  # scripts/hooks/pre-push at the top of a checkout of this repository. It is
+  # ours when that checkout is gone, or when the file is still there at the
+  # top of a worktree of this repository. Any other link is someone else's and
+  # is not read through: the same path shape elsewhere or deeper in a
+  # checkout, a directory, or a link to a copy of our file.
+  link=$(readlink "$target")
+  case "$link" in
+    /*/scripts/hooks/pre-push)
+      if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ours=yes
+      elif [ -f "$link" ] && [ ! -L "$link" ]; then
+        here=$(cd "$common_dir" && pwd -P)
+        [ "$(old_hook_repository "$(dirname "$link")")" = "$here" ] && ours=yes
+      fi
+      ;;
+  esac
+elif [ ! -e "$target" ]; then
+  ours=yes
+elif [ -f "$target" ] && grep -q "$marker" "$target" 2>/dev/null; then
+  ours=yes
+fi
+if [ "$ours" = no ]; then
+  echo "FAIL hooks: $target is a hook this project did not install; move it away and run make hooks again" >&2
+  exit 1
+fi
+
+staged="$hooks_dir/pre-push.agent-comms.$$"
+trap 'rm -f "$staged"' EXIT
+cp .githooks/dispatch-pre-push "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$target"
+echo "installed $target (runs the pushing worktree's .githooks/pre-push)"
+
+hooks_path=$(git config --get core.hooksPath || true)
+if [ -n "$hooks_path" ]; then
+  echo "NOTE hooks: core.hooksPath is $hooks_path, so Git runs the hooks there and not $target;" \
+    "have its pre-push run .githooks/pre-push of the pushing worktree"
+fi
