@@ -2,18 +2,18 @@ import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_com
 
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
-import importlib.machinery
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_comms import delta_manifest, push_approval, review
+from agent_comms import cli, delta_manifest, push_approval, review
 from agent_comms.reviewing import store
 
 
@@ -442,17 +442,11 @@ class PushApprovalTest(unittest.TestCase):
         (self.records / "push_20260613_013106_bad.json").write_text("{bad", encoding="utf-8")
         (self.records / "push_20260613_013104_binary.json").write_bytes(b"\xff\xfe\x00\x01 not utf8")
         (self.records / "push_20260613_013105_foreign.json").write_text(json.dumps({"kind": "cycle-review"}), encoding="utf-8")
-        loader = importlib.machinery.SourceFileLoader("guarded_push", str(Path(__file__).parents[2] / "scripts" / "guarded-push"))
-        spec = importlib.util.spec_from_loader("guarded_push", loader)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
-        guarded_push = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guarded_push)
 
         with mock.patch.object(push_approval, "PUSH_APPROVAL_ROOT", self.records):
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
-                rc = guarded_push.main(["--repo", str(clone), "--remote", "origin", "--ref", "refs/heads/feature"])
+                rc = cli.run(["guarded-push", "--repo", str(clone), "--remote", "origin", "--ref", "refs/heads/feature"])
             self.assertNotEqual(rc, 0)
             self.assertIn("no matching push approval record among", stderr.getvalue())
             self.assertIn("candidates", stderr.getvalue())
@@ -461,16 +455,63 @@ class PushApprovalTest(unittest.TestCase):
             self.assertNotEqual(absent.returncode, 0)
 
             self.write_push_record(key_path, approved_head=head, target_ref="refs/heads/feature", repo_identity=str(origin), approved_at="2026-06-13T01:31:09Z")
-            rc = guarded_push.main(["--repo", str(clone), "--remote", "origin", "--ref", "refs/heads/feature"])
+            rc = cli.run(["guarded-push", "--repo", str(clone), "--remote", "origin", "--ref", "refs/heads/feature"])
             self.assertEqual(rc, 0)
             self.assertEqual(self.git("rev-parse", "refs/heads/feature", cwd=origin), head)
 
             self.git("checkout", "--detach", "HEAD", cwd=clone)
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
-                rc = guarded_push.main(["--repo", str(clone), "--remote", "origin"])
+                rc = cli.run(["guarded-push", "--repo", str(clone), "--remote", "origin"])
             self.assertNotEqual(rc, 0)
             self.assertIn("detached HEAD", stderr.getvalue())
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "signed push requires ssh-keygen")
+    def test_installed_guarded_push(self) -> None:
+        key = self.commit_signers()
+        origin = self.root / "remote.git"
+        self.git("init", "--bare", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        ref = "refs/heads/work"
+        head = self.git("rev-parse", ref)
+        db = self.root / "unused ledger" / "db.sqlite"
+        env = dict(os.environ, AGENT_COMMS_HOME=str(self.root / "runtime"), AGENT_COMMS_DB=str(db))
+        env.pop("PYTHONPATH", None)
+        command = Path(sys.executable).with_name("agent-comms")
+
+        def push(*args: str) -> subprocess.CompletedProcess[str]:
+            result = subprocess.run([command, "guarded-push", *args], cwd=self.repo, env=env,
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.stdout, "")
+            self.assertFalse(db.parent.exists())
+            return result
+
+        missing = push()
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn("guarded-push: refused: no matching push approval record", missing.stderr)
+        self.assertEqual(self.git("for-each-ref", ref, cwd=origin), "")
+
+        self.records = self.root / "runtime" / "dispatch" / "push-approvals"
+        record = self.write_push_record(key, approved_head=head, target_ref=ref, repo_identity=str(origin))
+        relative_record = os.path.relpath(record, self.repo)
+        # Explicit records only need the signer trust repository.
+        env.pop("AGENT_COMMS_DB")
+        env["AGENT_COMMS_HOME"] = "relative"
+        invalid_home = push()
+        self.assertEqual(invalid_home.returncode, 1, invalid_home.stderr)
+        self.assertIn("guarded-push: refused: AGENT_COMMS_HOME", invalid_home.stderr)
+
+        self.git("config", "receive.hideRefs", ref, cwd=origin)
+        rejected = push("--record", relative_record)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("remote rejected", rejected.stderr)
+        self.assertEqual(self.git("for-each-ref", ref, cwd=origin), "")
+
+        self.git("config", "--unset", "receive.hideRefs", cwd=origin)
+        env.update(AGENT_COMMS_HOME=str(self.root / "runtime"), AGENT_COMMS_DB=str(db))
+        approved = push()
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertEqual(self.git("rev-parse", ref, cwd=origin), head)
 
     def test_t6b_guarded_push_scans_the_default_record_root(self) -> None:
         # Without --record, guarded-push scans the runtime root's push-approval
@@ -478,15 +519,9 @@ class PushApprovalTest(unittest.TestCase):
         # path is resolved at call time), and the scan must fall back to it
         # rather than crash; the other tests patch the root and so never saw
         # this.
-        loader = importlib.machinery.SourceFileLoader("guarded_push_default", str(Path(__file__).parents[2] / "scripts" / "guarded-push"))
-        spec = importlib.util.spec_from_loader("guarded_push_default", loader)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
-        guarded_push = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guarded_push)
         head = self.git("rev-parse", "HEAD")
         with mock.patch.object(push_approval, "PUSH_APPROVAL_ROOT", None):
-            match, summary = guarded_push.scan_records(head=head, target_ref="refs/heads/main", repo_identity=str(self.repo))
+            match, summary = push_approval.scan_records(head=head, target_ref="refs/heads/main", repo_identity=str(self.repo))
         self.assertIsNone(match)
         self.assertIn("no matching push approval record among 0 candidates", summary)
 

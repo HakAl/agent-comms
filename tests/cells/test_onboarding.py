@@ -38,6 +38,8 @@ def _make_repo(root: Path) -> Path:
     repo = root / "repo"
     repo.mkdir()
     _git(repo, "init")
+    # A detached maintenance process can recreate objects/pack during fixture teardown.
+    _git(repo, "config", "maintenance.autoDetach", "false")
     (repo / "README.md").write_text("fixture\n")
     shutil.copytree(
         Path(__file__).resolve().parents[2] / "agent_comms",

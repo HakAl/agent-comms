@@ -4,6 +4,7 @@ import argparse
 import hmac
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from .. import paths
@@ -17,6 +18,7 @@ from ..schema import ValidationError
 __all__ = [
     "ADMIN_CREDENTIAL_ERROR",
     "ADMIN_TOKEN_PATH",
+    "CommandStatus",
     "DegradedState",
     "bootstrap_store",
     "expand_actor_paths",
@@ -38,6 +40,13 @@ __all__ = [
 # patch in a path.
 ADMIN_TOKEN_PATH: Path | None = None
 ADMIN_CREDENTIAL_ERROR = "admin write paths require an operator credential; not available to workers."
+
+
+@dataclass(frozen=True)
+class CommandStatus:
+    """Exit status of a command that handles its own output."""
+
+    returncode: int
 
 
 class DegradedState(Exception):

@@ -219,9 +219,9 @@ choose the last one inserted. Calling either tool without arguments, or with
 The third layer of the [roadmap](ROADMAP.md) is how this repository lands
 its own changes: a brief, an implementation, a review by a different model
 family, the gates (`make gate`), then a push approval signed with an SSH key
-that a guarded push verifies before anything reaches the remote. The code
-for it is in the package (`agent_comms.review`, `agent_comms.push_approval`)
-and the guarded push is `scripts/guarded-push`, but these are checkout
-workflows run as Python modules from a clone, not subcommands of the four
-installed commands. [CONTRIBUTING.md](../CONTRIBUTING.md) describes the gates
+that a guarded push verifies before anything reaches the remote. Run the review and create the push
+approval from a clone with
+`agent_comms.review` and `agent_comms.push_approval`. The installed
+`agent-comms guarded-push` command takes an existing push approval and
+verifies it against the configured signer trust before pushing. [CONTRIBUTING.md](../CONTRIBUTING.md) describes the gates
 and the review expectations that apply to a contribution.

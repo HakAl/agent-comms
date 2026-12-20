@@ -299,7 +299,7 @@ dispatch through their seat and never need it; neither does the demo.
 
 **When:** before the first `review approve` or `push_approval create`
 (next section), or when one of them refuses with `approval signing key
-unavailable`, or `gate-merge`, `verify` or `scripts/guarded-push` refuses
+unavailable`, or `gate-merge`, `verify` or `agent-comms guarded-push` refuses
 with `approval signers unavailable` or `approval signature verification
 failed`.
 
@@ -347,11 +347,10 @@ attached, so run them yourself, not from a script or an agent session.
 
 **When:** a dispatch's change must be reviewed, approved by a person, merged
 into the integration branch, and pushed with a signed record that the push
-checks. This is the third layer of the [roadmap](ROADMAP.md): a checkout
-workflow, run as Python modules from a clone with `uv sync` done, since the
-four installed commands do not include it. The cycle is a state machine; a
-verb run out of order refuses with the state it expected, and nothing is
-retried with different inputs to make it pass.
+checks. This is the third layer of the [roadmap](ROADMAP.md). Run the review
+and create the signed push approval from a clone with `uv sync` done. The
+installed `agent-comms guarded-push` command handles the final push. If a review verb runs
+out of order, it reports the state it expected.
 
 **Topology**, before `setup` registers the team, because the review repo
 must be the worker's registered project root. The integration checkout is a
@@ -465,15 +464,17 @@ git -C "$AGENT_COMMS_MAIN" merge --ff-only change-1
 **The push.** A push approval is a second signed record, for one head, one
 target ref and one remote identity (`git remote get-url origin` of the
 integration checkout, so the checkout needs a configured, reachable
-`origin`). `scripts/guarded-push` finds the newest record for the head it
-is about to push, verifies it, and only then runs `git push`; without a
-record it prints `guarded-push: refused` and pushes nothing.
+`origin`). `agent-comms guarded-push` finds the newest record for the head it
+is about to push and verifies it before running `git push`. If no record
+matches, it prints `guarded-push: refused` and exits with status 1. The
+command uses the current directory as its repository unless you supply
+`--repo`. Use `--record PATH` to select a particular signed record.
 
 ```sh
 head="$(git -C "$AGENT_COMMS_MAIN" rev-parse HEAD)"
 .venv/bin/python -m agent_comms.push_approval create --head "$head" --target-ref refs/heads/main \
     --repo "$AGENT_COMMS_MAIN" --approver "$USER"
-.venv/bin/python scripts/guarded-push --repo "$AGENT_COMMS_MAIN"
+agent-comms guarded-push --repo "$AGENT_COMMS_MAIN"
 ```
 
 Records are files under the runtime root: `dispatch/reviews/<dispatch
