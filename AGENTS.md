@@ -84,4 +84,7 @@ Record facts and paths, not reasoning. Recheck them after resuming.
   isolation or expose it beyond one workstation.
 - Platform and runtime support is claimed only with test evidence on that
   platform and version.
-- Do not push or publish without explicit instruction.
+- Once a change passes `make gate` and its work review, push its branch and
+  open a pull request without asking; reviewed work does not wait locally.
+  Merging, pushing to `main`, force-pushing, releasing and any other
+  publishing still need explicit instruction.
