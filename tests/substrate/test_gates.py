@@ -716,6 +716,21 @@ class MakefileTests(unittest.TestCase):
         self.assertEqual(gate_line, ["hygiene", "lint", "test", "preverify", "install-smoke"])
         self.assertIn("--frozen --extra test python -m unittest discover -s tests -t .", text)
 
+    def test_certification_and_release_targets_run_from_the_release_directory(self) -> None:
+        text = (REPO_ROOT / "Makefile").read_text()
+        phony = re.search(r"^\.PHONY:(.*)$", text, re.M).group(1).split()
+        for target in ("certify", "release-build", "release-publish", "release-verify"):
+            self.assertIn(target, phony)
+        self.assertIn('python -I "$(CURDIR)/release/certify.py"', text)
+        self.assertIn('sh "$(CURDIR)/release/release.sh"', text)
+        self.assertNotIn("scripts/certify.py", text)
+        for target in ("release-build", "release-publish", "release-verify"):
+            self.assertRegex(text, rf"(?m)^{target}:", f"target {target} needs a rule of its own")
+        self.assertNotIn("scripts/release.sh", text)
+        for name in ("certify.py", "release.sh"):
+            self.assertTrue((REPO_ROOT / "release" / name).is_file(), name)
+            self.assertFalse((REPO_ROOT / "scripts" / name).exists(), name)
+
 
 if __name__ == "__main__":
     unittest.main()

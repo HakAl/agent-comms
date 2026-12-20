@@ -1,8 +1,9 @@
-"""scripts/release.sh, run against a scratch checkout with fake gh, uv and shasum.
+"""The release Make targets, run against a scratch checkout with fake gh, uv and shasum.
 
-The script is copied into a temporary git repository with its own bare origin
-and a tagged commit, so build, publish and verify never see the source tree,
-the real local/release/ directory, or GitHub. The fakes record what the script
+The Makefile and release/release.sh are copied into a temporary git repository
+(its path has a space) with its own bare origin and a tagged commit, and the
+targets are run with ``make -C`` from another directory, so build, publish and
+verify never see the source tree, the real local/release/ directory, or GitHub. The fakes record what the script
 asked of them; the tests assert that publish never reaches ``gh release
 create`` and verify never reports PASS when the hash tool fails or when the
 artifacts no longer match the tag build.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import tests.isolation  # noqa: F401  # scratch-home guard; keep above agent_comms imports
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -20,7 +22,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "release.sh"
+SCRIPT = REPO_ROOT / "release" / "release.sh"
+MAKEFILE = REPO_ROOT / "Makefile"
 VERSION = "9.9.9"
 TAG = f"v{VERSION}"
 WHEEL_NAME = f"agent_comms-{VERSION}-py3-none-any.whl"
@@ -66,12 +69,13 @@ def _write_executable(path: Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+@unittest.skipUnless(shutil.which("make"), "make is not on PATH")
 class ReleaseScriptTest(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()
         self.addCleanup(self._temp.cleanup)
         base = Path(self._temp.name)
-        self.work = base / "work"
+        self.work = base / "work tree"
         self.bin = base / "bin"
         self.bin.mkdir()
         self.gh_log = base / "gh.log"
@@ -88,8 +92,9 @@ class ReleaseScriptTest(unittest.TestCase):
     def _init_repo(self, base: Path) -> None:
         env = self._git_env()
         self.work.mkdir()
-        (self.work / "scripts").mkdir()
-        (self.work / "scripts" / "release.sh").write_text(SCRIPT.read_text())
+        (self.work / "release").mkdir()
+        (self.work / "release" / "release.sh").write_text(SCRIPT.read_text())
+        (self.work / "Makefile").write_text(MAKEFILE.read_text())
         (self.work / "pyproject.toml").write_text(
             f'[project]\nname = "agent-comms"\nversion = "{VERSION}"\n'
         )
@@ -120,8 +125,17 @@ class ReleaseScriptTest(unittest.TestCase):
         )
         return env
 
-    def run_script(self, *args: str, shasum: str | None = None) -> subprocess.CompletedProcess[str]:
+    def run_script(
+        self, command: str, version: str | None = VERSION, *, shasum: str | None = None, draft: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ``make -C <checkout> release-<command>`` from outside the checkout."""
         env = self._git_env()
+        # A suite started by `make test` must not hand its own make state on.
+        for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "VERSION", "DRAFT"):
+            env.pop(name, None)
+        variables = [] if version is None else [f"VERSION={version}"]
+        if draft is not None:
+            variables.append(f"DRAFT={draft}")
         path_dirs = [str(self.bin)]
         if shasum is not None:
             shasum_dir = Path(self._temp.name) / "shasum-bin"
@@ -133,7 +147,7 @@ class ReleaseScriptTest(unittest.TestCase):
         env["FAKE_GH_RELEASE"] = str(self.gh_release)
         env["FAKE_BUILD_STAMP"] = str(Path(self._temp.name) / "stamp")
         return subprocess.run(
-            ["sh", str(self.work / "scripts" / "release.sh"), *args],
+            ["make", "-C", str(self.work), f"release-{command}", *variables],
             cwd=self._temp.name,
             env=env,
             text=True,
@@ -141,7 +155,7 @@ class ReleaseScriptTest(unittest.TestCase):
         )
 
     def build(self) -> None:
-        result = self.run_script("build", VERSION)
+        result = self.run_script("build")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"PASS release build ({TAG})", result.stdout)
 
@@ -183,7 +197,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.build()
         self.write_notes()
 
-        publish = self.run_script("publish", VERSION)
+        publish = self.run_script("publish")
         self.assertEqual(publish.returncode, 0, publish.stderr)
         creates = [call for call in self.gh_calls() if call.startswith("release create")]
         self.assertEqual(len(creates), 1, self.gh_calls())
@@ -195,15 +209,62 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual(self.gh_release.read_bytes(), self.wheel.read_bytes())
         self.assertIn("--notes-file", creates[0])
 
-        verify = self.run_script("verify", VERSION)
+        verify = self.run_script("verify")
         self.assertEqual(verify.returncode, 0, verify.stderr)
         self.assertIn(f"PASS release verify ({TAG}, wheel sha256 {self.record_value('wheel_sha256')})", verify.stdout)
+
+    def test_a_draft_is_published_only_for_draft_1(self) -> None:
+        self.build()
+        self.write_notes()
+
+        for value in ("0", "yes", "--draft"):
+            with self.subTest(draft=value):
+                refused = self.run_script("publish", draft=value)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertIn("usage: make release-publish VERSION=<version> [DRAFT=1]", refused.stderr)
+                self.assert_no_create()
+
+        publish = self.run_script("publish", draft="1")
+        self.assertEqual(publish.returncode, 0, publish.stderr)
+        creates = [call for call in self.gh_calls() if call.startswith("release create")]
+        self.assertEqual(len(creates), 1, self.gh_calls())
+        self.assertTrue(creates[0].startswith(f"release create {TAG} "), creates[0])
+        self.assertTrue(creates[0].endswith(" --draft"), creates[0])
+        self.assertIn(f"PASS release publish ({TAG}, draft)", publish.stdout)
+
+    def test_an_ordinary_publish_is_not_a_draft(self) -> None:
+        self.build()
+        self.write_notes()
+
+        publish = self.run_script("publish")
+
+        self.assertEqual(publish.returncode, 0, publish.stderr)
+        creates = [call for call in self.gh_calls() if call.startswith("release create")]
+        self.assertEqual(len(creates), 1, self.gh_calls())
+        self.assertNotIn("--draft", creates[0])
+        self.assertIn(f"PASS release publish ({TAG})", publish.stdout)
+
+    def test_every_target_needs_a_version(self) -> None:
+        for command in ("build", "publish", "verify"):
+            with self.subTest(command=command):
+                result = self.run_script(command, None)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"usage: make release-{command} VERSION=<version>", result.stderr)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertFalse((self.work / "local").exists())
+
+    def test_the_version_given_to_make_is_the_one_released(self) -> None:
+        result = self.run_script("build", "1.2.3")
+
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("FAIL release: tag v1.2.3 does not exist locally", result.stderr)
+        self.assertFalse((self.work / "local").exists())
 
     def test_publish_refuses_notes_without_the_wheel_digest(self) -> None:
         self.build()
         self.write_notes(digest="0" * 64)
 
-        result = self.run_script("publish", VERSION)
+        result = self.run_script("publish")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("notes do not state the wheel's sha256", result.stderr)
@@ -214,7 +275,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.write_notes()
         self.record.unlink()
 
-        result = self.run_script("publish", VERSION)
+        result = self.run_script("publish")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no build record", result.stderr)
@@ -225,7 +286,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.wheel.write_text("wheel built from the working tree\n")
         self.write_notes(digest=self._sha256(self.wheel))
 
-        result = self.run_script("publish", VERSION)
+        result = self.run_script("publish")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("wheel sha256", result.stderr)
@@ -237,7 +298,7 @@ class ReleaseScriptTest(unittest.TestCase):
         self.write_notes()
         self.sdist.write_text("sdist from somewhere else\n")
 
-        result = self.run_script("publish", VERSION)
+        result = self.run_script("publish")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("sdist sha256", result.stderr)
@@ -249,7 +310,7 @@ class ReleaseScriptTest(unittest.TestCase):
         text = self.record.read_text().replace(f"commit={self.commit}", "commit=" + "f" * 40)
         self.record.write_text(text)
 
-        result = self.run_script("publish", VERSION)
+        result = self.run_script("publish")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("build record names commit", result.stderr)
@@ -258,36 +319,36 @@ class ReleaseScriptTest(unittest.TestCase):
     def test_hash_tool_failure_blocks_build_publish_and_verify(self) -> None:
         self.build()
         self.write_notes()
-        publish_ok = self.run_script("publish", VERSION)
+        publish_ok = self.run_script("publish")
         self.assertEqual(publish_ok.returncode, 0, publish_ok.stderr)
         self.gh_log.unlink()
 
         for shasum in (FAILING_SHASUM, SILENT_SHASUM):
             with self.subTest(shasum=shasum):
                 self.gh_release.unlink(missing_ok=True)
-                publish = self.run_script("publish", VERSION, shasum=shasum)
+                publish = self.run_script("publish", shasum=shasum)
                 self.assertNotEqual(publish.returncode, 0)
                 self.assertNotIn("PASS", publish.stdout)
                 self.assertIn("FAIL release", publish.stderr)
                 self.assert_no_create()
 
                 self.gh_release.write_bytes(self.wheel.read_bytes())
-                verify = self.run_script("verify", VERSION, shasum=shasum)
+                verify = self.run_script("verify", shasum=shasum)
                 self.assertNotEqual(verify.returncode, 0)
                 self.assertNotIn("PASS", verify.stdout)
                 self.assertIn("FAIL release", verify.stderr)
 
-                build = self.run_script("build", VERSION, shasum=shasum)
+                build = self.run_script("build", shasum=shasum)
                 self.assertNotEqual(build.returncode, 0)
                 self.assertNotIn("PASS", build.stdout)
 
     def test_verify_refuses_a_served_wheel_that_differs(self) -> None:
         self.build()
         self.write_notes()
-        self.assertEqual(self.run_script("publish", VERSION).returncode, 0)
+        self.assertEqual(self.run_script("publish").returncode, 0)
         self.gh_release.write_text("something else was uploaded\n")
 
-        result = self.run_script("verify", VERSION)
+        result = self.run_script("verify")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("PASS", result.stdout)

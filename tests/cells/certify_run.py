@@ -1,4 +1,4 @@
-"""Run named cells and record every test's outcome for ``scripts/certify.py``.
+"""Run named cells and record every test's outcome for ``release/certify.py``.
 
 Invoked as ``python -m tests.cells.certify_run <target>...`` where each
 target is a ``tests.cells`` module or test id, so the isolation guard's
