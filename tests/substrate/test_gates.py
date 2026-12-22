@@ -326,6 +326,26 @@ class HygieneRepoTests(unittest.TestCase):
         self.assertIn(f"commit {sha}: .env: environment files are never tracked", report)
         self.assertIn(f"commit {sha}: blob.bin: binary file not in the allowlist", report)
 
+    def test_new_files_under_scripts_fail_until_they_are_moved(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        for name in ("scripts/hooks/architect-session-start.sh", "scripts/hooks/pre-push"):
+            self.commit_file(name, "#!/bin/sh\n", "keep a hook")
+        code, report = self.run_hygiene(base="main")
+        self.assertEqual(code, 0, report)
+
+        for name in ("scripts/helper.sh", "scripts/hooks/other"):
+            with self.subTest(name=name):
+                self.commit_file(name, "#!/bin/sh\n", "add a script")
+                code, report = self.run_hygiene(base="main")
+                self.assertNotEqual(code, 0, report)
+                self.assertIn("FAIL tracked-layout", report)
+                self.assertIn(f"{name}: scripts/ takes no new files", report)
+                # Moving it is enough: the commit that added it is no leak to rewrite.
+                git(self.repo, "rm", "-q", name)
+                git(self.repo, "commit", "-q", "-m", "remove it")
+                code, report = self.run_hygiene(base="main")
+                self.assertEqual(code, 0, report)
+
     def test_commit_identities_are_screened(self) -> None:
         git(self.repo, "checkout", "-q", "-b", "feature")
         (self.repo / "a.md").write_text("fine\n")
