@@ -346,6 +346,10 @@ class HygieneRepoTests(unittest.TestCase):
                 code, report = self.run_hygiene(base="main")
                 self.assertEqual(code, 0, report)
 
+    def test_every_script_still_allowed_exists(self) -> None:
+        for name in self.hygiene.REMAINING_SCRIPTS:
+            self.assertTrue((REPO_ROOT / name).is_file(), f"{name} is gone; drop it from REMAINING_SCRIPTS")
+
     def test_commit_identities_are_screened(self) -> None:
         git(self.repo, "checkout", "-q", "-b", "feature")
         (self.repo / "a.md").write_text("fine\n")
