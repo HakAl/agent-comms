@@ -76,6 +76,12 @@ Record facts and paths, not reasoning. Recheck them after resuming.
   the host lacks (a runtime login, a certified platform pin, a tool on
   `PATH`, a sandbox permission) are skipped and reported as skipped, never
   counted as passing.
+- `scripts/` takes no new files; `make hygiene` enforces it. User-facing
+  commands are `agent-comms` subcommands, checks go in `tests/gates/` or
+  `tests/integration/`, certification and release tooling in `release/`, Git
+  hooks in `.githooks/`, and one-off scripts in `local/` (gitignored). Give
+  anything contributors run a Make target. Do not start another catch-all
+  directory such as `tools/` or `bin/`.
 - Keep dependencies minimal; justify any new one.
 - Nothing may depend on a maintainer's private checkout, paths, actors,
   credentials, or runtime state. Keep secrets and personal configuration out

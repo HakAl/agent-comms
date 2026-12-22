@@ -43,6 +43,10 @@ ALLOW_MARKER = "hygiene:allow"
 SKIPPED_FILES = frozenset({"COPYING", "LICENSE"})
 FORBIDDEN_DIRS = ("data/", "logs/", "local/", ".claude/", ".beads/")
 CONFIG_DIR = "config/"
+# scripts/ is being retired. These two stay for existing installs; remove each
+# entry with its file.
+SCRIPTS_DIR = "scripts/"
+REMAINING_SCRIPTS = frozenset({"scripts/hooks/architect-session-start.sh", "scripts/hooks/pre-push"})
 DEFAULT_BINARY_ALLOWLIST: tuple[str, ...] = ("tests/fixtures/v0_1_0/agent-comms.sqlite",)
 DEFAULT_BASES = ("origin/main", "main")
 
@@ -316,6 +320,13 @@ def _layout_violation(name: str) -> str | None:
     return None
 
 
+def _misplaced_script(name: str) -> str | None:
+    """Checked on the tracked files only: a script moved later needs no history rewrite."""
+    if name.startswith(SCRIPTS_DIR) and name not in REMAINING_SCRIPTS:
+        return f"{name}: scripts/ takes no new files; AGENTS.md (Repository rules) says where it goes"
+    return None
+
+
 def _report(out: TextIO, name: str, findings: Sequence[str], detail: str = "") -> bool:
     if findings:
         out.write(f"FAIL {name}: {len(findings)} finding(s)\n")
@@ -338,6 +349,7 @@ def check_repo(
     files = tracked_files(repo)
 
     layout = [violation for violation in map(_layout_violation, files) if violation]
+    layout += [violation for violation in map(_misplaced_script, files) if violation]
     ok &= _report(out, "tracked-layout", layout, f"{len(files)} tracked files")
 
     if private_dir is None:
