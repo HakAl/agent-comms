@@ -116,9 +116,9 @@ explains each step and goes on to a real dispatch with Claude Code and Codex.
 - **Gates.** `make gate` runs hygiene, lint, the isolated test suite, a
   fresh-clone preverify and an install smoke test of the wheel. `make hooks`
   installs a pre-push hook that runs hygiene and lint on the commits about
-  to be published. CI runs hygiene, lint, the suite and the install smoke
-  test on macOS (preverify stays local: CI already is a fresh clone), the
-  `make claude-seat` check, and the suite again on Linux.
+  to be published. CI runs hygiene and lint on Linux, the suite and the
+  install smoke test on macOS and Linux, and the `make claude-seat` check on
+  macOS (preverify stays local: CI already is a fresh clone).
 
 Release 0.2.0 was walked through on a clean Mac against milestone 1 of
 [the roadmap](docs/ROADMAP.md) (macOS); the commands and results are in
