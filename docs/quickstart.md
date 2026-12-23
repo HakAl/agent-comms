@@ -2,10 +2,9 @@
 
 From nothing to a dispatch that a worker answers, on one Mac or one Linux
 machine. Part 1 needs no
-model login and takes a few minutes. CI proves it on macOS on every change
-(`make install-smoke`, from a built wheel); on Linux, CI runs the hermetic
-test suite on x86_64 and not this installed path, which was walked through
-by hand on Debian 13 aarch64 for
+model login and takes a few minutes. CI proves it on every change with
+`make install-smoke`, from a built wheel, on macOS and on Ubuntu (x86_64).
+On Debian 13 aarch64 it was walked through by hand for
 [release 0.3.0](releases/0.3.0-linux-walkthrough.md). Part 2 adds your real
 runtimes.
 
