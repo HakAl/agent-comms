@@ -147,12 +147,13 @@ working, since the hook is installed there rather than by changing the
 config.
 
 The GitHub Actions workflow `.github/workflows/gate.yml` runs hygiene, lint,
-the test matrix, install-smoke and claude-seat on every pull request and push
-to `main`. It is a mirror of the local gates on fresh runners (minus
+the test matrix, install-smoke, claude-seat and a checkout install on every
+pull request and push to `main`. It is a mirror of the local gates on fresh runners (minus
 preverify, since CI already is a fresh clone), not a gate in front of the
 push: a failure there means something already public needs fixing. Hygiene and
 lint run on Ubuntu, install-smoke on macOS (Python 3.14) and Ubuntu (Python
-3.11), and the test matrix and claude-seat on macOS. GitHub sometimes has no
+3.11), and the test matrix, claude-seat and the checkout install (Python
+3.15) on macOS. GitHub sometimes has no
 macOS runner to give and cancels the queued jobs, which marks the run failed
 although no step ran; wait for the run to finish, then use "Re-run failed
 jobs". The
