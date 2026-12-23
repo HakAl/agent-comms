@@ -13,7 +13,7 @@ on:
 jobs:
   gate:
     name: hygiene and lint
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,7 +64,7 @@ jobs:
 
   # The hermetic suite on Linux (Milestone 2, ac-ssl.3): the same steps as
   # the macOS test job, one interpreter. Hygiene and lint are platform
-  # independent and run once, on macOS. The runner is linux-x86_64, which has
+  # independent and run once, on Ubuntu. The runner is linux-x86_64, which has
   # no runtime pin (the Linux pins are linux-aarch64), so the live cells and
   # the drift cell skip here with the PlatformNotCertified text; hermetic
   # tests that need a pin get one from tests/hermetic_pins.py.
@@ -83,13 +83,19 @@ jobs:
       - name: Nothing left in HOME or the checkout
         run: make leftovers-after
 
+  # One interpreter per platform: hosted macOS runners are scarce enough that
+  # queued jobs get cancelled, so only what checks macOS runs there.
   install-smoke:
-    name: install-smoke (Python ${{ matrix.python }})
-    runs-on: macos-latest
+    name: install-smoke (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.14"]
+        include:
+          - os: macos-latest
+            python: "3.14"
+          - os: ubuntu-latest
+            python: "3.11"
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
